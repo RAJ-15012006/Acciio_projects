@@ -159,16 +159,19 @@ Evaluated end-to-end via `POST /api/eval/token`, `POST /api/agent/chat`, and `GE
 
 ---
 
-## Deployment (Vercel + Neon/Supabase Postgres)
+## Deployment (All-in-One on Vercel — 1 Website Only)
 
-1. Provision a free Postgres database on **Neon** or **Supabase** and copy its `DATABASE_URL`.
-2. Push this repository to GitHub (`https://github.com/RAJ-15012006/Acciio_projects`), ensuring `.env` and `.data/` are gitignored.
-3. Import the repo into **Vercel** and set environment variables:
-   - `DATABASE_URL` = your Postgres URL
-   - `AUTH_SECRET` = strong random secret (`openssl rand -hex 32`)
-   - `LLM_PROVIDER` = `gemini` (or `groq` / `auto`) + your API key
-4. Deploy and verify:
-   - `GET https://your-app.vercel.app/api/health`
+You can deploy both the app and Postgres inside **Vercel alone** without setting up a second website:
+
+1. Push this repository to GitHub (`https://github.com/RAJ-15012006/Acciio_projects`), ensuring `.env` and `.data/` stay gitignored.
+2. In **[Vercel](https://vercel.com/new)**, import `RAJ-15012006/Acciio_projects` and set your app environment variables:
+   - `AUTH_SECRET` = strong random 32+ char secret
+   - `LLM_PROVIDER` = `groq` (or `auto`)
+   - `GROQ_API_KEY` = your Groq key
+   - `GROQ_MODEL` = `openai/gpt-oss-20b`
+3. Deploy, then inside the **same Vercel project** go to **Storage → Create Database → Neon / Postgres → Connect**. Vercel automatically injects `DATABASE_URL` / `POSTGRES_URL` (supported automatically by `src/lib/db.ts`).
+4. Click **Redeploy** once in Vercel so the connected database is active, then verify:
+   - `GET https://your-app.vercel.app/api/health` (`"storage": "postgres"`)
    - `POST https://your-app.vercel.app/api/eval/token`
    - Incognito browser flow at `https://your-app.vercel.app`
 

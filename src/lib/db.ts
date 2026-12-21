@@ -261,8 +261,17 @@ function withLocalStore<T>(fn: (store: LocalStoreData) => T): Promise<T> {
 let pgPool: Pool | null = null;
 let pgInitPromise: Promise<void> | null = null;
 
+function resolveDatabaseUrl(): string | undefined {
+  return (
+    process.env.DATABASE_URL?.trim() ||
+    process.env.POSTGRES_URL?.trim() ||
+    process.env.POSTGRES_PRISMA_URL?.trim() ||
+    undefined
+  );
+}
+
 function getPgPool(): Pool | null {
-  const url = process.env.DATABASE_URL?.trim();
+  const url = resolveDatabaseUrl();
   if (!url) return null;
   if (!pgPool) {
     pgPool = new Pool({
@@ -461,7 +470,7 @@ export const catalog = {
 
 export const db = {
   storageMode(): "postgres" | "local-json" {
-    return process.env.DATABASE_URL?.trim() ? "postgres" : "local-json";
+    return resolveDatabaseUrl() ? "postgres" : "local-json";
   },
 
   async createUser(input: {
