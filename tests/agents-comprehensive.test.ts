@@ -174,6 +174,11 @@ test("Genie Agent: Hinglish ordering, menu browse, and preference memory", async
   assert.equal((await viewCart(user)).items.length, 0);
   assert.ok(browse.reply.includes("Chaat Hub 1"));
 
+  // Browse restaurants in another city (including common typo "restraints in mumbai")
+  const cityBrowse = await runGenieAgent(user, "restraints in mumbai", []);
+  assert.equal((await viewCart(user)).items.length, 0);
+  assert.ok(cityBrowse.reply.includes("Mumbai"));
+
   // Preference memory ("order my usual")
   const usual = await runGenieAgent(user, "order my usual", []);
   assert.ok(usual.preview);

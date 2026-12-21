@@ -202,9 +202,31 @@ export default function TwiggyGenieApp() {
 
   // Voice state
   const [listening, setListening] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState<string | null>(null);
   const recognitionRef = useRef<unknown>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const ttsEnabledRef = useRef(false);
+  const speechVoicesRef = useRef<SpeechSynthesisVoice[]>([]);
+
+  useEffect(() => {
+    ttsEnabledRef.current = ttsEnabled;
+  }, [ttsEnabled]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const loadVoices = () => {
+      speechVoicesRef.current = window.speechSynthesis.getVoices();
+    };
+    loadVoices();
+    window.speechSynthesis.addEventListener?.("voiceschanged", loadVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener?.("voiceschanged", loadVoices);
+    };
+  }, []);
 
   // Cart & Order state
   const [cart, setCart] = useState<CartState | null>(null);
@@ -636,11 +658,8 @@ export default function TwiggyGenieApp() {
           }
         }
 
-        if (ttsEnabled && finalReplyText && typeof window !== "undefined" && "speechSynthesis" in window) {
-          window.speechSynthesis.cancel();
-          const utterance = new SpeechSynthesisUtterance(finalReplyText.replace(/\*\*/g, ""));
-          utterance.lang = getSpeechLocale(language);
-          window.speechSynthesis.speak(utterance);
+        if (ttsEnabledRef.current && finalReplyText) {
+          speakText(finalReplyText);
         }
       } catch (err) {
         setMessages((prev) =>
@@ -660,22 +679,112 @@ export default function TwiggyGenieApp() {
     [input, isSending, user, messages, loadCartAndOrders, ttsEnabled, language, router]
   );
 
+  function playSoftChime() {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(660, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.1);
+      gain.gain.setValueAtTime(0.06, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.15);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.16);
+      setTimeout(() => ctx.close().catch(() => undefined), 300);
+    } catch {
+      // ignore WebAudio restrictions
+    }
+  }
+
+  function pickBestVoice(locale: string): SpeechSynthesisVoice | undefined {
+    const voices =
+      speechVoicesRef.current.length > 0
+        ? speechVoicesRef.current
+        : typeof window !== "undefined" && "speechSynthesis" in window
+        ? window.speechSynthesis.getVoices()
+        : [];
+    if (voices.length === 0) return undefined;
+    const lower = locale.toLowerCase();
+    const base = lower.split("-")[0];
+    return (
+      voices.find((v) => v.lang.toLowerCase() === lower) ??
+      voices.find((v) => v.lang.toLowerCase().startsWith(`${base}-`) || v.lang.toLowerCase() === base) ??
+      voices.find((v) => v.lang.toLowerCase().startsWith("en-in")) ??
+      voices.find((v) => v.lang.toLowerCase().startsWith("en")) ??
+      voices[0]
+    );
+  }
+
   function speakText(text: string) {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
       setVoiceStatus("Text-to-Speech is not supported in this browser.");
       return;
     }
-    const clean = text.replace(/\*\*/g, "").replace(/`/g, "").trim();
+    const clean = text
+      .replace(/\*\*|`|⚠️|✅/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
     if (!clean) return;
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(clean);
-    utterance.lang = getSpeechLocale(language);
-    window.speechSynthesis.speak(utterance);
+
+    const synth = window.speechSynthesis;
+    const wasSpeaking = synth.speaking || synth.pending;
+    if (wasSpeaking) {
+      synth.cancel();
+    }
+
+    const locale = getSpeechLocale(language);
+    const voice = pickBestVoice(locale);
+
+    // Split long replies into <=160-char sentences so Chromium/macOS never silently truncates speech
+    const sentences = clean.match(/[^.!?।\n]{1,160}(?:[.!?।\n]+|$)/g) ?? [clean.slice(0, 160)];
+
+    const startSpeaking = () => {
+      try {
+        synth.resume();
+        for (const chunk of sentences) {
+          const part = chunk.trim();
+          if (!part) continue;
+          const utterance = new SpeechSynthesisUtterance(part);
+          if (voice) {
+            utterance.voice = voice;
+            utterance.lang = voice.lang;
+          } else {
+            utterance.lang = locale;
+          }
+          utterance.volume = 1;
+          utterance.rate = 1;
+          utterance.onerror = (ev) => {
+            if (ev.error !== "canceled" && ev.error !== "interrupted") {
+              setVoiceStatus(
+                `Audio playback notice (${ev.error}). If muted in IDE preview, click Open in Chrome/Safari.`
+              );
+            }
+          };
+          synth.speak(utterance);
+        }
+      } catch (err) {
+        setVoiceStatus(err instanceof Error ? `TTS error: ${err.message}` : "TTS playback failed.");
+      }
+    };
+
+    if (wasSpeaking) {
+      setTimeout(startSpeaking, 60);
+    } else {
+      startSpeaking();
+    }
   }
 
   function toggleTts() {
     const next = !ttsEnabled;
     setTtsEnabled(next);
+    ttsEnabledRef.current = next;
     if (!next) {
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         window.speechSynthesis.cancel();
@@ -683,34 +792,19 @@ export default function TwiggyGenieApp() {
       setVoiceStatus(null);
       return;
     }
+    playSoftChime();
     const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant" && m.content);
-    if (lastAssistant) {
-      speakText(lastAssistant.content);
-      setVoiceStatus(`Voice replies enabled (${getSpeechLocale(language)})`);
-    }
+    const toSpeak = lastAssistant?.content || "Voice replies enabled.";
+    speakText(toSpeak);
+    setVoiceStatus(`Speaker ON (${getSpeechLocale(language)}) — reading replies aloud`);
   }
 
-  function toggleVoiceInput() {
-    if (typeof window === "undefined") return;
-    setVoiceStatus(null);
+  function startBrowserSpeechFallback() {
     const SpeechRec =
       (window as unknown as Record<string, unknown>).SpeechRecognition ||
       (window as unknown as Record<string, unknown>).webkitSpeechRecognition;
     if (!SpeechRec) {
-      setVoiceStatus(
-        "Mic Speech-to-Text requires Chrome, Edge, or Safari (not supported in this embedded browser)."
-      );
-      return;
-    }
-
-    if (listening && recognitionRef.current) {
-      try {
-        (recognitionRef.current as { stop: () => void }).stop();
-      } catch {
-        // ignore stop errors
-      }
-      setListening(false);
-      setVoiceStatus(null);
+      setVoiceStatus("Voice recognition requires microphone access in Chrome, Edge, or Safari.");
       return;
     }
 
@@ -738,10 +832,10 @@ export default function TwiggyGenieApp() {
         setListening(false);
         const code = event?.error || "unknown";
         setVoiceStatus(
-          code === "not-allowed" || code === "service-not-allowed"
-            ? "Microphone permission blocked. Allow mic access in Chrome/Safari or open http://localhost:3000 in Chrome."
-            : code === "no-speech"
-            ? "No speech detected — click the mic and speak clearly."
+          code === "network"
+            ? "Embedded browser blocked Google SpeechRecognition. Sign in first to use built-in Groq Whisper mic, or open in Chrome."
+            : code === "not-allowed"
+            ? "Microphone permission blocked — allow mic access or open http://localhost:3000 in Chrome."
             : `Voice recognition error (${code}).`
         );
       };
@@ -750,12 +844,118 @@ export default function TwiggyGenieApp() {
       setListening(true);
       setVoiceStatus(`Listening (${locale})... speak now`);
       rec.start();
-    } catch (err) {
+    } catch {
       setListening(false);
-      setVoiceStatus(
-        err instanceof Error ? `Mic unavailable: ${err.message}` : "Mic unavailable in this browser."
-      );
+      setVoiceStatus("Mic unavailable in this browser.");
     }
+  }
+
+  async function toggleVoiceInput() {
+    if (typeof window === "undefined") return;
+    setVoiceStatus(null);
+
+    // Stop active MediaRecorder and transcribe via Groq Whisper
+    if (listening && mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      mediaRecorderRef.current.stop();
+      setListening(false);
+      return;
+    }
+
+    // Stop active Web SpeechRecognition fallback if running
+    if (listening && recognitionRef.current) {
+      try {
+        (recognitionRef.current as { stop: () => void }).stop();
+      } catch {
+        // ignore
+      }
+      setListening(false);
+      return;
+    }
+
+    if (!user) {
+      setAuthModalOpen(true);
+      setVoiceStatus("Sign in (1 click Demo above) to use Groq Whisper voice ordering.");
+      return;
+    }
+
+    // Prefer MediaRecorder -> /api/voice/transcribe (Groq whisper-large-v3-turbo)
+    // Works reliably inside embedded browsers where window.SpeechRecognition fails with (network)
+    if (navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined") {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaStreamRef.current = stream;
+        const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+          ? "audio/webm;codecs=opus"
+          : MediaRecorder.isTypeSupported("audio/webm")
+          ? "audio/webm"
+          : "";
+        const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+        audioChunksRef.current = [];
+
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) {
+            audioChunksRef.current.push(ev.data);
+          }
+        };
+
+        recorder.onstop = async () => {
+          mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+          mediaStreamRef.current = null;
+          const blob = new Blob(audioChunksRef.current, {
+            type: recorder.mimeType || "audio/webm",
+          });
+          if (blob.size < 200) {
+            setVoiceStatus("Recording too short — hold/speak for at least 1 second, then click Mic again.");
+            return;
+          }
+          setTranscribing(true);
+          setVoiceStatus("Transcribing with Groq Whisper...");
+          try {
+            const fd = new FormData();
+            fd.append("audio", blob, "voice.webm");
+            fd.append("language", language);
+            const res = await fetch("/api/voice/transcribe", { method: "POST", body: fd });
+            const data = await res.json();
+            if (!res.ok) {
+              if (data.error === "GROQ_KEY_MISSING") {
+                startBrowserSpeechFallback();
+                return;
+              }
+              throw new Error(data.message || "Transcription failed");
+            }
+            if (data.text) {
+              setInput(data.text);
+              setVoiceStatus(`Heard (${language.toUpperCase()}): "${data.text}"`);
+            } else {
+              setVoiceStatus("Couldn't catch speech — try speaking closer to the mic.");
+            }
+          } catch (err) {
+            setVoiceStatus(err instanceof Error ? err.message : "Voice transcription failed.");
+          } finally {
+            setTranscribing(false);
+          }
+        };
+
+        mediaRecorderRef.current = recorder;
+        recorder.start();
+        setListening(true);
+        setVoiceStatus(`Recording (${language.toUpperCase()})... speak now, then click Mic to send`);
+        return;
+      } catch (err) {
+        mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+        mediaStreamRef.current = null;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/permission|denied|notallowed/i.test(msg)) {
+          setVoiceStatus(
+            "Microphone access denied in this preview pane — allow mic in System Settings or open http://localhost:3000 in Chrome/Safari."
+          );
+          return;
+        }
+        // Fallback to browser SpeechRecognition if MediaRecorder unavailable
+      }
+    }
+
+    startBrowserSpeechFallback();
   }
 
   const quickPrompts = useMemo(() => {
@@ -1048,7 +1248,20 @@ export default function TwiggyGenieApp() {
                         {isUser ? (
                           <p>{msg.content}</p>
                         ) : msg.content ? (
-                          <div>{renderFormattedText(msg.content)}</div>
+                          <div>
+                            <div>{renderFormattedText(msg.content)}</div>
+                            <div className="mt-1.5 flex items-center justify-end">
+                              <button
+                                type="button"
+                                onClick={() => speakText(msg.content)}
+                                title="Read this reply aloud"
+                                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-zinc-400 hover:bg-zinc-200/70 hover:text-zinc-700"
+                              >
+                                <Volume2 className="h-3 w-3" />
+                                Listen
+                              </button>
+                            </div>
+                          </div>
                         ) : (
                           <div className="flex items-center gap-2 text-xs text-zinc-500">
                             <RefreshCw className="h-3.5 w-3.5 animate-spin text-orange-500" />
@@ -1201,15 +1414,30 @@ export default function TwiggyGenieApp() {
               >
                 <button
                   type="button"
+                  disabled={transcribing}
                   onClick={toggleVoiceInput}
-                  title={listening ? "Stop listening" : "Voice ordering (Speech-to-Text)"}
+                  title={
+                    listening
+                      ? "Click to stop & transcribe"
+                      : transcribing
+                      ? "Transcribing..."
+                      : "Voice ordering (Groq Whisper / Speech-to-Text)"
+                  }
                   className={`rounded-xl border p-2.5 transition ${
                     listening
-                      ? "border-red-400 bg-red-50 text-red-600"
+                      ? "border-red-400 bg-red-50 text-red-600 animate-pulse"
+                      : transcribing
+                      ? "border-orange-300 bg-orange-50 text-orange-600"
                       : "border-zinc-200 text-zinc-600 hover:bg-zinc-50"
                   }`}
                 >
-                  {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                  {transcribing ? (
+                    <RefreshCw className="h-4 w-4 animate-spin" />
+                  ) : listening ? (
+                    <MicOff className="h-4 w-4" />
+                  ) : (
+                    <Mic className="h-4 w-4" />
+                  )}
                 </button>
 
                 <button
