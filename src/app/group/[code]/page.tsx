@@ -24,11 +24,15 @@ interface GroupDish {
   price: number;
   prep_minutes: number;
   rating: number;
+  safe_for_host?: boolean;
+  host_safety_note?: string | null;
 }
 
 interface GroupData {
   code: string;
   hostName: string;
+  hostDiet?: string;
+  hostAllergens?: string[];
   city: string;
   restaurantId: string | null;
   restaurantName: string | null;
@@ -66,9 +70,24 @@ export default function GroupOrderPage() {
 
   useEffect(() => {
     loadGroup();
-    const timer = setInterval(loadGroup, 3500);
-    return () => clearInterval(timer);
-  }, [loadGroup]);
+    if (!code) return;
+    const es = new EventSource(`/api/group/${code}/stream`);
+    es.addEventListener("group_update", (evt) => {
+      try {
+        setGroup(JSON.parse((evt as MessageEvent).data));
+      } catch {
+        // ignore parse errors
+      }
+    });
+    es.onerror = () => {
+      es.close();
+    };
+    const fallbackTimer = setInterval(loadGroup, 8000);
+    return () => {
+      es.close();
+      clearInterval(fallbackTimer);
+    };
+  }, [code, loadGroup]);
 
   async function addDish(dishId: string) {
     const name = friendName.trim() || "Friend";
@@ -170,18 +189,28 @@ export default function GroupOrderPage() {
                     <div>
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <span
-                            className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                              dish.veg_type === "veg"
-                                ? "bg-emerald-100 text-emerald-800"
-                                : dish.veg_type === "egg"
-                                ? "bg-amber-100 text-amber-800"
-                                : "bg-red-100 text-red-800"
-                            }`}
-                          >
-                            {dish.veg_type}
-                            {dish.jain_friendly ? " · JAIN" : ""}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                dish.veg_type === "veg"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : dish.veg_type === "egg"
+                                  ? "bg-amber-100 text-amber-800"
+                                  : "bg-red-100 text-red-800"
+                              }`}
+                            >
+                              {dish.veg_type}
+                              {dish.jain_friendly ? " · JAIN" : ""}
+                            </span>
+                            {dish.safe_for_host === false && (
+                              <span
+                                title={dish.host_safety_note || "Blocked by host safety profile"}
+                                className="inline-block rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700"
+                              >
+                                Blocked for Host
+                              </span>
+                            )}
+                          </div>
                           <h3 className="mt-1 text-sm font-semibold">{dish.name}</h3>
                         </div>
                         <span className="text-sm font-bold">₹{dish.price}</span>

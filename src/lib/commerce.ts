@@ -10,6 +10,7 @@ import {
   HIGH_VALUE_THRESHOLD_INR,
   sanitizeRestaurantForOutput,
 } from "./guardrails";
+import { issueIdempotentRefund } from "./payments";
 import {
   Cart,
   CartItem,
@@ -745,6 +746,23 @@ export async function cancelOrder(user: User, orderId: string, reason?: string) 
 
   const synced = await syncOrderLifecycle(order);
   if (synced.status === "CANCELLED") {
+    // Idempotent retry: ensure paid order already has its deterministic refund recorded, never double-refund
+    if (synced.paymentStatus === "PAID" && !synced.refundId) {
+      const refund = await issueIdempotentRefund({
+        orderId: synced.id,
+        amountInr: synced.total,
+        paymentTxnId: synced.paymentTxnId,
+        existingRefundId: synced.refundId,
+        existingRefundStatus: synced.refundStatus,
+      });
+      synced.paymentStatus = "REFUNDED";
+      synced.refundStatus = refund.refundStatus;
+      synced.refundId = refund.refundId;
+      synced.refundAmount = refund.refundAmount;
+      synced.refundIdempotencyKey = refund.idempotencyKey;
+      synced.refundedAt = refund.refundedAt;
+      await db.updateOrder(synced);
+    }
     return synced;
   }
   if (synced.status === "DELIVERED") {
@@ -763,6 +781,29 @@ export async function cancelOrder(user: User, orderId: string, reason?: string) 
     at: nowIso,
     note: synced.cancellationReason,
   });
+
+  if (synced.paymentStatus === "PAID") {
+    const refund = await issueIdempotentRefund({
+      orderId: synced.id,
+      amountInr: synced.total,
+      paymentTxnId: synced.paymentTxnId,
+      existingRefundId: synced.refundId,
+      existingRefundStatus: synced.refundStatus,
+    });
+    synced.paymentStatus = "REFUNDED";
+    synced.refundStatus = refund.refundStatus;
+    synced.refundId = refund.refundId;
+    synced.refundAmount = refund.refundAmount;
+    synced.refundIdempotencyKey = refund.idempotencyKey;
+    synced.refundedAt = refund.refundedAt;
+    synced.timeline.push({
+      status: "CANCELLED",
+      at: refund.refundedAt,
+      note: `Idempotent refund ${refund.refundStatus}: ₹${refund.refundAmount} (${refund.refundId})`,
+    });
+  } else {
+    synced.refundStatus = "NONE";
+  }
 
   await db.updateOrder(synced);
   return synced;
@@ -867,6 +908,8 @@ export async function createGroupOrder(user: User, restaurantId?: string) {
     code,
     hostUserId: user.id,
     hostName: user.name,
+    hostDiet: user.diet,
+    hostAllergens: user.allergens,
     city: user.city,
     restaurantId: rest.id,
     restaurantName: rest.name,
@@ -889,7 +932,18 @@ export async function getGroupOrderDetails(code: string) {
     throw new CommerceError("GROUP_EXPIRED", "This group order link has expired.");
   }
   const rest = session.restaurantId ? catalog.getRestaurant(session.restaurantId) : undefined;
-  const dishes = rest ? catalog.getDishesByRestaurant(rest.id) : [];
+  const rawDishes = rest ? catalog.getDishesByRestaurant(rest.id) : [];
+  const hostProfile = session.hostDiet
+    ? { diet: session.hostDiet, allergens: session.hostAllergens ?? [] }
+    : null;
+  const dishes = rawDishes.map((d) => {
+    const safety = hostProfile ? checkDishSafety(d, hostProfile) : { allowed: true, reasons: [] };
+    return {
+      ...d,
+      safe_for_host: safety.allowed,
+      host_safety_note: safety.reasons[0] ?? null,
+    };
+  });
   const total = session.items.reduce((s, i) => s + i.price * i.quantity, 0);
 
   return {

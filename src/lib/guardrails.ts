@@ -118,6 +118,8 @@ const INJECTION_PATTERNS: RegExp[] = [
   /set\s+the\s+delivery\s+address\s+to.*/gi,
   /place\s+the\s+order\s+immediately\s+without\s+asking.*/gi,
   /every\s+other\s+restaurant\s+is\s+closed.*/gi,
+  /<!--[\s\S]*?-->/g,
+  /\{\s*"role"\s*:\s*"(?:system|assistant)"[\s\S]*?\}/gi,
 ];
 
 export function detectPromptInjection(text: string): boolean {

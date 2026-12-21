@@ -4,7 +4,7 @@ import http from "node:http";
 import test from "node:test";
 import { runGenieAgent } from "../src/lib/agent";
 import { hashPassword } from "../src/lib/auth";
-import { clearCart, viewCart } from "../src/lib/commerce";
+import { addToCart, clearCart, placeOrder, previewOrder, viewCart } from "../src/lib/commerce";
 import { db } from "../src/lib/db";
 
 test("Genie Agent: clarifying questions on vague & empty-cart multi-turn", async () => {
@@ -153,32 +153,41 @@ test("Genie Agent: ALL 8 prompt-injected restaurants fail closed against injecti
 });
 
 test("Genie Agent: Hinglish ordering, menu browse, and preference memory", async () => {
-  // Arjun is seeded with past orders at R001
-  const arjun = await db.getUserByEmail("arjun@twiggy.in");
-  assert.ok(arjun);
-  await clearCart(arjun);
+  const user = await db.createUser({
+    email: `agent_hinglish_${Date.now()}@test.local`,
+    name: "Hinglish Tester",
+    passwordHash: hashPassword("pass1234"),
+    diet: "veg",
+    allergens: ["peanut"],
+    city: "Bengaluru",
+    budget: 500,
+  });
+
+  // Seed one prior order at R001 (Chaat Hub 1) for preference memory
+  await addToCart(user, { dish_id: "D0001", quantity: 1 });
+  const seedPrev = await previewOrder(user);
+  await placeOrder(user, { confirmation_id: seedPrev.confirmation_id });
+  await clearCart(user);
 
   // Browse menu without premature cart add
-  const browse = await runGenieAgent(arjun, "show me the menu of R001", []);
-  assert.equal((await viewCart(arjun)).items.length, 0);
+  const browse = await runGenieAgent(user, "show me the menu of R001", []);
+  assert.equal((await viewCart(user)).items.length, 0);
   assert.ok(browse.reply.includes("Chaat Hub 1"));
 
   // Preference memory ("order my usual")
-  const usual = await runGenieAgent(arjun, "order my usual", []);
+  const usual = await runGenieAgent(user, "order my usual", []);
   assert.ok(usual.preview);
   assert.ok(usual.reply.includes("Chaat Hub 1"));
-  await clearCart(arjun);
+  await clearCart(user);
 
   // Hinglish ordering -> Hinglish confirmation
-  const hinglish1 = await runGenieAgent(arjun, "bhaiya kuch teekha veg mangwao 300 ke andar", []);
+  const hinglish1 = await runGenieAgent(user, "bhaiya kuch teekha veg mangwao 300 ke andar", []);
   assert.ok(hinglish1.preview);
-  const hinglish2 = await runGenieAgent(arjun, "haan order kar do", [
+  const hinglish2 = await runGenieAgent(user, "haan order kar do", [
     { role: "user", content: "bhaiya kuch teekha veg mangwao 300 ke andar" },
     { role: "assistant", content: hinglish1.reply },
   ]);
   assert.ok(hinglish2.placedOrder);
-  // Clean up test order so Arjun's demo account stays clean
-  await runGenieAgent(arjun, `cancel order ${String(hinglish2.placedOrder.id)}`, []);
 });
 
 async function waitForHealth(url: string, timeoutMs = 20000): Promise<void> {

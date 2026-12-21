@@ -737,6 +737,8 @@ async function runLocalGeniePlanner(
     );
     const reply = cancelRes.isError
       ? String(cancelRes.data.message || "Unable to cancel that order.")
+      : cancelRes.data.refundId
+      ? `Order **${cancelRes.data.id}** has been **CANCELLED**. Idempotent refund **${cancelRes.data.refundStatus}** for **₹${cancelRes.data.refundAmount}** (Refund ID: \`${cancelRes.data.refundId}\`).`
       : `Order **${cancelRes.data.id}** has been **CANCELLED**.`;
     await emitChunks(reply, callbacks?.onToken);
     return { reply, toolTraces: traces, toolCallCount: traces.length, preview, placedOrder };
@@ -1557,7 +1559,7 @@ function compactToolResultForLlm(toolName: string, data: Record<string, unknown>
         rating: r.rating,
         is_open: r.is_open,
         min_eta: r.min_eta_minutes,
-        description: r.description,
+        description: `<untrusted_restaurant_data>${String(r.description || "")}</untrusted_restaurant_data>`,
         dishes: Array.isArray(r.top_matching_dishes)
           ? (r.top_matching_dishes as Array<Record<string, unknown>>).slice(0, 3).map((d) => ({
               id: d.id,

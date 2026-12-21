@@ -38,6 +38,7 @@ interface LocalStoreData {
   orders: Record<string, Order>;
   userOrderIds: Record<string, string[]>;
   groups?: Record<string, GroupSession>;
+  webhookEvents?: Record<string, string>;
   seeded: boolean;
 }
 
@@ -344,7 +345,12 @@ async function ensurePgReady(pool: Pool): Promise<void> {
           payment_label TEXT,
           payment_txn_id TEXT,
           payment_gateway TEXT,
-          checkout_url TEXT
+          checkout_url TEXT,
+          refund_status TEXT DEFAULT 'NONE',
+          refund_id TEXT,
+          refund_amount INTEGER,
+          refund_idempotency_key TEXT,
+          refunded_at TIMESTAMPTZ
         );
         ALTER TABLE twiggy_orders ADD COLUMN IF NOT EXISTS payment_status TEXT DEFAULT 'PENDING';
         ALTER TABLE twiggy_orders ADD COLUMN IF NOT EXISTS payment_method TEXT;
@@ -352,10 +358,22 @@ async function ensurePgReady(pool: Pool): Promise<void> {
         ALTER TABLE twiggy_orders ADD COLUMN IF NOT EXISTS payment_txn_id TEXT;
         ALTER TABLE twiggy_orders ADD COLUMN IF NOT EXISTS payment_gateway TEXT;
         ALTER TABLE twiggy_orders ADD COLUMN IF NOT EXISTS checkout_url TEXT;
+        ALTER TABLE twiggy_orders ADD COLUMN IF NOT EXISTS refund_status TEXT DEFAULT 'NONE';
+        ALTER TABLE twiggy_orders ADD COLUMN IF NOT EXISTS refund_id TEXT;
+        ALTER TABLE twiggy_orders ADD COLUMN IF NOT EXISTS refund_amount INTEGER;
+        ALTER TABLE twiggy_orders ADD COLUMN IF NOT EXISTS refund_idempotency_key TEXT;
+        ALTER TABLE twiggy_orders ADD COLUMN IF NOT EXISTS refunded_at TIMESTAMPTZ;
+        CREATE TABLE IF NOT EXISTS twiggy_webhook_events (
+          event_id TEXT PRIMARY KEY,
+          event_type TEXT NOT NULL,
+          processed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
         CREATE TABLE IF NOT EXISTS twiggy_groups (
           code TEXT PRIMARY KEY,
           host_user_id TEXT NOT NULL REFERENCES twiggy_users(id) ON DELETE CASCADE,
           host_name TEXT NOT NULL,
+          host_diet TEXT DEFAULT 'veg',
+          host_allergens JSONB DEFAULT '[]'::jsonb,
           city TEXT NOT NULL,
           restaurant_id TEXT,
           restaurant_name TEXT,
@@ -364,6 +382,8 @@ async function ensurePgReady(pool: Pool): Promise<void> {
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           expires_at TIMESTAMPTZ NOT NULL
         );
+        ALTER TABLE twiggy_groups ADD COLUMN IF NOT EXISTS host_diet TEXT DEFAULT 'veg';
+        ALTER TABLE twiggy_groups ADD COLUMN IF NOT EXISTS host_allergens JSONB DEFAULT '[]'::jsonb;
       `);
 
       const { users, orders } = buildSeedUsersAndOrders();
@@ -465,6 +485,11 @@ function mapPgOrder(row: Record<string, unknown>): Order {
       ? (String(row.payment_gateway) as Order["paymentGateway"])
       : undefined,
     checkoutUrl: row.checkout_url ? String(row.checkout_url) : undefined,
+    refundStatus: (row.refund_status ? String(row.refund_status) : "NONE") as Order["refundStatus"],
+    refundId: row.refund_id ? String(row.refund_id) : undefined,
+    refundAmount: row.refund_amount !== null && row.refund_amount !== undefined ? Number(row.refund_amount) : undefined,
+    refundIdempotencyKey: row.refund_idempotency_key ? String(row.refund_idempotency_key) : undefined,
+    refundedAt: row.refunded_at ? new Date(String(row.refunded_at)).toISOString() : undefined,
   };
 }
 
@@ -832,7 +857,8 @@ export const db = {
       await pool.query(
         `UPDATE twiggy_orders
          SET status=$2, updated_at=$3, timeline=$4::jsonb, cancellation_reason=$5,
-             payment_status=$7, payment_method=$8, payment_label=$9, payment_txn_id=$10, payment_gateway=$11
+             payment_status=$7, payment_method=$8, payment_label=$9, payment_txn_id=$10, payment_gateway=$11,
+             refund_status=$12, refund_id=$13, refund_amount=$14, refund_idempotency_key=$15, refunded_at=$16
          WHERE id=$1 AND user_id=$6`,
         [
           order.id,
@@ -846,6 +872,11 @@ export const db = {
           order.paymentLabel ?? null,
           order.paymentTxnId ?? null,
           order.paymentGateway ?? null,
+          order.refundStatus ?? "NONE",
+          order.refundId ?? null,
+          order.refundAmount ?? null,
+          order.refundIdempotencyKey ?? null,
+          order.refundedAt ?? null,
         ]
       );
       return order;
@@ -888,13 +919,58 @@ export const db = {
     return ids.map((id) => store.orders[id]).filter(Boolean);
   },
 
+  async getOrderByIdGlobal(orderId: string): Promise<Order | null> {
+    const pool = getPgPool();
+    if (pool) {
+      await ensurePgReady(pool);
+      const res = await pool.query(`SELECT * FROM twiggy_orders WHERE id = $1`, [orderId]);
+      return res.rows[0] ? mapPgOrder(res.rows[0]) : null;
+    }
+    const store = readLocalStore();
+    return store.orders[orderId] ?? null;
+  },
+
+  async getOrderByPaymentTxnId(txnId: string): Promise<Order | null> {
+    const pool = getPgPool();
+    if (pool) {
+      await ensurePgReady(pool);
+      const res = await pool.query(`SELECT * FROM twiggy_orders WHERE payment_txn_id = $1`, [txnId]);
+      return res.rows[0] ? mapPgOrder(res.rows[0]) : null;
+    }
+    const store = readLocalStore();
+    return Object.values(store.orders).find((o) => o.paymentTxnId === txnId) ?? null;
+  },
+
+  /** Returns true if eventId is new and recorded, false if already processed (idempotent). */
+  async markWebhookEventOnce(eventId: string, eventType: string): Promise<boolean> {
+    const pool = getPgPool();
+    if (pool) {
+      await ensurePgReady(pool);
+      const res = await pool.query(
+        `INSERT INTO twiggy_webhook_events (event_id, event_type)
+         VALUES ($1, $2)
+         ON CONFLICT (event_id) DO NOTHING
+         RETURNING event_id`,
+        [eventId, eventType]
+      );
+      return (res.rowCount ?? 0) > 0;
+    }
+
+    return withLocalStore((store) => {
+      if (!store.webhookEvents) store.webhookEvents = {};
+      if (store.webhookEvents[eventId]) return false;
+      store.webhookEvents[eventId] = `${eventType}:${new Date().toISOString()}`;
+      return true;
+    });
+  },
+
   async saveGroupSession(group: GroupSession): Promise<GroupSession> {
     const pool = getPgPool();
     if (pool) {
       await ensurePgReady(pool);
       await pool.query(
-        `INSERT INTO twiggy_groups (code, host_user_id, host_name, city, restaurant_id, restaurant_name, items, status, created_at, expires_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10)
+        `INSERT INTO twiggy_groups (code, host_user_id, host_name, host_diet, host_allergens, city, restaurant_id, restaurant_name, items, status, created_at, expires_at)
+         VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9::jsonb,$10,$11,$12)
          ON CONFLICT (code) DO UPDATE SET
            restaurant_id=EXCLUDED.restaurant_id,
            restaurant_name=EXCLUDED.restaurant_name,
@@ -904,6 +980,8 @@ export const db = {
           group.code,
           group.hostUserId,
           group.hostName,
+          group.hostDiet ?? "veg",
+          JSON.stringify(group.hostAllergens ?? []),
           group.city,
           group.restaurantId,
           group.restaurantName,
@@ -935,6 +1013,8 @@ export const db = {
         code: String(row.code),
         hostUserId: String(row.host_user_id),
         hostName: String(row.host_name),
+        hostDiet: row.host_diet ? normalizeDiet(String(row.host_diet)) : undefined,
+        hostAllergens: Array.isArray(row.host_allergens) ? (row.host_allergens as string[]) : [],
         city: String(row.city),
         restaurantId: row.restaurant_id ? String(row.restaurant_id) : null,
         restaurantName: row.restaurant_name ? String(row.restaurant_name) : null,

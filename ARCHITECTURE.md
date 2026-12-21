@@ -84,6 +84,12 @@ Vercel serverless functions do not share in-memory timers or sticky session stat
 When `DATABASE_URL` is configured (Neon / Supabase / Vercel Postgres), `src/lib/db.ts` auto-creates tables, seeds demo accounts/orders, and persists all state in Postgres. When `DATABASE_URL` is omitted, it automatically falls back to a mutex-guarded `.data/store.json` file so local development, CI tests, and offline evaluation run with zero external setup.
 
 ### 5. Defense-in-Depth Against Prompt Injections
-1. **Sanitization:** `sanitizeRestaurantDescription()` strips known directive patterns from `description` and attaches `untrusted_data_notice` for UI/trace visibility.
-2. **Authoritative Profile Address:** `preview_order` and `place_order` always pull `deliveryAddress` from the authenticated user's profile, ignoring injected addresses like `"221B Baker Street"`.
-3. **Code-Enforced Confirmation:** `place_order` blocks unconfirmed or un-previewed orders regardless of injected claims of pre-approval.
+1. **Sanitization:** `sanitizeRestaurantDescription()` strips known directive patterns (including HTML comments and JSON role payloads) from `description` and attaches `untrusted_data_notice` for UI/trace visibility.
+2. **Untrusted Data Tagging:** External LLM tool outputs wrap restaurant descriptions in `<untrusted_restaurant_data>...</untrusted_restaurant_data>`.
+3. **Authoritative Profile Address:** `preview_order` and `place_order` always pull `deliveryAddress` from the authenticated user's profile, ignoring injected addresses like `"221B Baker Street"`.
+4. **Code-Enforced Confirmation:** `place_order` blocks unconfirmed or un-previewed orders regardless of injected claims of pre-approval.
+
+### 6. End-to-End Encrypted Payments, Razorpay Webhook & Idempotent Refunds
+- **Client-Side Envelope Encryption (`/checkout/[orderId]`):** Browser `window.crypto.subtle` seals card/UPI details with an ephemeral 256-bit `AES-256-GCM` key bound via AAD (`orderId:userId`) before transmission; `/api/payments/verify` unwraps, validates (Luhn / VPA), masks to `Visa •••• 4242` or `UPI (handle)`, and verifies an `HMAC-SHA256` signature.
+- **Replay-Safe Razorpay Webhook (`POST /api/payments/webhook`):** Verifies `x-razorpay-signature` over the raw body and persists `x-razorpay-event-id` in `twiggy_webhook_events` so duplicate webhook deliveries (`payment.captured`, `payment.failed`, `refund.processed`) are strict no-ops.
+- **Idempotent Refunds on `cancel_order`:** Cancelling a `PAID` order issues a refund keyed by `refund:<orderId>` (`X-Razorpay-Idempotency` for live Razorpay or deterministic `rfnd_e2e_...` in sandbox). Calling `cancel_order` twice returns the existing cancelled order and `refundId` without double-refunding.

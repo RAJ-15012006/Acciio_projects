@@ -397,6 +397,11 @@ export function createTwiggyMcpServer(user: User): McpServer {
         paymentLabel: z.string().optional(),
         paymentTxnId: z.string().optional(),
         checkoutUrl: z.string().optional(),
+        refundStatus: z.string().optional(),
+        refundId: z.string().optional(),
+        refundAmount: z.number().optional(),
+        refundIdempotencyKey: z.string().optional(),
+        refundedAt: z.string().optional(),
       },
     },
     async (args) => {
@@ -441,6 +446,11 @@ export function createTwiggyMcpServer(user: User): McpServer {
         paymentLabel: z.string().optional(),
         paymentTxnId: z.string().optional(),
         checkoutUrl: z.string().optional(),
+        refundStatus: z.string().optional(),
+        refundId: z.string().optional(),
+        refundAmount: z.number().optional(),
+        refundIdempotencyKey: z.string().optional(),
+        refundedAt: z.string().optional(),
       },
     },
     async (args) => {

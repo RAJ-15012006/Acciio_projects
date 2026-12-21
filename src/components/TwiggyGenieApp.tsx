@@ -779,7 +779,7 @@ export default function TwiggyGenieApp() {
                 setMobilePane("main");
               }}
               className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                activeTab === "chat"
+                activeTab === "chat" && mobilePane !== "cart"
                   ? "bg-zinc-900 text-white"
                   : "text-zinc-600 hover:bg-zinc-100"
               }`}
@@ -793,7 +793,7 @@ export default function TwiggyGenieApp() {
                 setMobilePane("main");
               }}
               className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                activeTab === "explore"
+                activeTab === "explore" && mobilePane !== "cart"
                   ? "bg-zinc-900 text-white"
                   : "text-zinc-600 hover:bg-zinc-100"
               }`}
@@ -805,7 +805,11 @@ export default function TwiggyGenieApp() {
 
           <button
             onClick={() => setMobilePane(mobilePane === "cart" ? "main" : "cart")}
-            className="flex items-center gap-1.5 rounded-lg border border-orange-200 bg-orange-50 px-3 py-1.5 text-xs font-semibold text-orange-700 lg:hidden"
+            className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold lg:hidden ${
+              mobilePane === "cart"
+                ? "border-zinc-900 bg-zinc-900 text-white"
+                : "border-orange-200 bg-orange-50 text-orange-700"
+            }`}
           >
             <ShoppingBag className="h-3.5 w-3.5" />
             Cart ({cart?.item_count ?? 0})
@@ -1571,7 +1575,19 @@ export default function TwiggyGenieApp() {
 
               <div className="mt-3 flex items-center justify-between rounded-xl border border-zinc-100 bg-zinc-50 px-3 py-2 text-xs">
                 <div className="flex items-center gap-1.5">
-                  {activeOrder.paymentStatus === "PAID" || activeOrder.paymentStatus === "COD_DUE" ? (
+                  {activeOrder.paymentStatus === "REFUNDED" ? (
+                    <>
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                      <span className="font-semibold text-emerald-700">
+                        Refunded ₹{activeOrder.refundAmount ?? activeOrder.total}
+                      </span>
+                      {activeOrder.refundId && (
+                        <span className="font-mono text-[11px] text-zinc-500">
+                          · {activeOrder.refundId}
+                        </span>
+                      )}
+                    </>
+                  ) : activeOrder.paymentStatus === "PAID" || activeOrder.paymentStatus === "COD_DUE" ? (
                     <>
                       <Lock className="h-3.5 w-3.5 text-emerald-600" />
                       <span className="font-semibold text-emerald-700">

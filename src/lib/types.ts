@@ -108,7 +108,9 @@ export interface OrderTimelineEntry {
 
 export type PaymentMethod = "upi" | "card" | "netbanking" | "wallet" | "cod";
 
-export type PaymentStatus = "PENDING" | "PAID" | "COD_DUE" | "FAILED";
+export type PaymentStatus = "PENDING" | "PAID" | "COD_DUE" | "FAILED" | "REFUNDED";
+
+export type RefundStatus = "NONE" | "PENDING" | "PROCESSED" | "FAILED";
 
 export interface Order {
   id: string;
@@ -134,6 +136,11 @@ export interface Order {
   paymentTxnId?: string;
   paymentGateway?: "razorpay" | "twiggy-e2e-razorpay-sandbox";
   checkoutUrl?: string;
+  refundStatus?: RefundStatus;
+  refundId?: string;
+  refundAmount?: number;
+  refundIdempotencyKey?: string;
+  refundedAt?: string;
 }
 
 export interface ToolTraceEvent {
@@ -172,6 +179,8 @@ export interface GroupSession {
   code: string;
   hostUserId: string;
   hostName: string;
+  hostDiet?: DietType;
+  hostAllergens?: Allergen[];
   city: string;
   restaurantId: string | null;
   restaurantName: string | null;
