@@ -17,6 +17,7 @@ const ChatRequestSchema = z.object({
     .optional()
     .default([]),
   stream: z.boolean().optional().default(true),
+  language: z.enum(["en", "hi", "ta", "kn"]).optional().default("en"),
 });
 
 export async function POST(req: NextRequest) {
@@ -37,10 +38,10 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const { message, history, stream } = parsed.data;
+  const { message, history, stream, language } = parsed.data;
 
   if (!stream) {
-    const result = await runGenieAgent(user, message, history as ChatTurnMessage[]);
+    const result = await runGenieAgent(user, message, history as ChatTurnMessage[], undefined, language);
     return NextResponse.json(result);
   }
 
@@ -54,23 +55,29 @@ export async function POST(req: NextRequest) {
       };
 
       try {
-        const result = await runGenieAgent(user, message, history as ChatTurnMessage[], {
-          onToolTrace(trace) {
-            send("tool_trace", trace);
+        const result = await runGenieAgent(
+          user,
+          message,
+          history as ChatTurnMessage[],
+          {
+            onToolTrace(trace) {
+              send("tool_trace", trace);
+            },
+            onToken(chunk) {
+              send("token", { text: chunk });
+            },
+            onPreview(preview) {
+              send("preview", preview);
+            },
+            onOrderPlaced(order) {
+              send("order_placed", order);
+            },
+            onCartUpdated(cart) {
+              send("cart", cart);
+            },
           },
-          onToken(chunk) {
-            send("token", { text: chunk });
-          },
-          onPreview(preview) {
-            send("preview", preview);
-          },
-          onOrderPlaced(order) {
-            send("order_placed", order);
-          },
-          onCartUpdated(cart) {
-            send("cart", cart);
-          },
-        });
+          language
+        );
         send("done", result);
       } catch (err) {
         send("error", {

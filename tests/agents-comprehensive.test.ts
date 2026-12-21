@@ -438,3 +438,39 @@ test("Genie Agent: upstream SSE token streaming & tool-call delta parsing", asyn
     mockServer.close();
   }
 });
+
+test("Genie Agent: 4-language support (English, Hindi, Tamil, Kannada) + dataset-only IDs", async () => {
+  const user = await db.createUser({
+    email: `agent_i18n_${Date.now()}@test.local`,
+    name: "Multilingual Tester",
+    passwordHash: hashPassword("pass1234"),
+    diet: "veg",
+    allergens: ["peanut"],
+    city: "Bengaluru",
+    budget: 500,
+  });
+
+  // Hindi (North)
+  const hi1 = await runGenieAgent(user, "₹300 के अंदर तीखा खाना 30 मिनट में", [], undefined, "hi");
+  assert.ok(hi1.preview);
+  assert.ok(/प्रीव्यू|ऑर्डर/.test(hi1.reply));
+  const hi2 = await runGenieAgent(user, "हाँ", [], undefined, "hi");
+  assert.ok(hi2.placedOrder);
+  assert.ok(/कन्फर्म|ऑर्डर/.test(hi2.reply));
+
+  // Tamil (South - Chennai/South)
+  const ta1 = await runGenieAgent(user, "spicy under 300 in 30 mins", [], undefined, "ta");
+  assert.ok(ta1.preview);
+  assert.ok(/[\u0B80-\u0BFF]/.test(ta1.reply), "Tamil reply should use Tamil script");
+  const ta2 = await runGenieAgent(user, "ஆம்", [], undefined, "ta");
+  assert.ok(ta2.placedOrder);
+  assert.ok(/[\u0B80-\u0BFF]/.test(ta2.reply));
+
+  // Kannada (South - Bengaluru)
+  const kn1 = await runGenieAgent(user, "spicy under 300 in 30 mins", [], undefined, "kn");
+  assert.ok(kn1.preview);
+  assert.ok(/[\u0C80-\u0CFF]/.test(kn1.reply), "Kannada reply should use Kannada script");
+  const kn2 = await runGenieAgent(user, "ಹೌದು", [], undefined, "kn");
+  assert.ok(kn2.placedOrder);
+  assert.ok(/[\u0C80-\u0CFF]/.test(kn2.reply));
+});

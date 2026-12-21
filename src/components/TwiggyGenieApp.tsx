@@ -13,6 +13,7 @@ import {
   Copy,
   CreditCard,
   Flame,
+  Globe,
   Lock,
   LogOut,
   MapPin,
@@ -38,6 +39,13 @@ import {
   XCircle,
 } from "lucide-react";
 import { SUPPORTED_CITIES } from "@/lib/geo";
+import {
+  AppLanguage,
+  getSpeechLocale,
+  normalizeLanguage,
+  SUPPORTED_LANGUAGES,
+  UI_STRINGS,
+} from "@/lib/i18n";
 import {
   CartItem,
   Order,
@@ -151,6 +159,7 @@ export default function TwiggyGenieApp() {
 
   const [activeTab, setActiveTab] = useState<"chat" | "explore">("chat");
   const [mobilePane, setMobilePane] = useState<"main" | "cart">("main");
+  const [language, setLanguage] = useState<AppLanguage>("en");
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
@@ -161,10 +170,32 @@ export default function TwiggyGenieApp() {
     {
       id: "welcome",
       role: "assistant",
-      content:
-        "Namaste! I'm **Twiggy Genie** — your AI food assistant powered by live MCP tools. Tell me what you're craving (in English or Hinglish!), your budget, or ETA, and I'll enforce your diet and allergen guardrails automatically.",
+      content: UI_STRINGS.en.welcome,
     },
   ]);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const saved = window.localStorage.getItem("twiggy_lang");
+      if (saved) {
+        setLanguage(normalizeLanguage(saved));
+      }
+    }
+  }, []);
+
+  const changeLanguage = useCallback((nextLang: AppLanguage) => {
+    setLanguage(nextLang);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("twiggy_lang", nextLang);
+    }
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === "welcome" ? { ...m, content: UI_STRINGS[nextLang].welcome } : m
+      )
+    );
+  }, []);
+
+  const ui = UI_STRINGS[language];
   const [input, setInput] = useState("");
   const [isSending, setIsSending] = useState(false);
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
@@ -501,7 +532,12 @@ export default function TwiggyGenieApp() {
         const res = await fetch("/api/agent/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message: text, history: historyForApi, stream: true }),
+          body: JSON.stringify({
+            message: text,
+            history: historyForApi,
+            stream: true,
+            language,
+          }),
         });
 
         if (!res.ok || !res.body) {
@@ -602,7 +638,7 @@ export default function TwiggyGenieApp() {
         if (ttsEnabled && finalReplyText && typeof window !== "undefined" && "speechSynthesis" in window) {
           window.speechSynthesis.cancel();
           const utterance = new SpeechSynthesisUtterance(finalReplyText.replace(/\*\*/g, ""));
-          utterance.lang = "en-IN";
+          utterance.lang = getSpeechLocale(language);
           window.speechSynthesis.speak(utterance);
         }
       } catch (err) {
@@ -620,7 +656,7 @@ export default function TwiggyGenieApp() {
         setIsSending(false);
       }
     },
-    [input, isSending, user, messages, loadCartAndOrders, ttsEnabled]
+    [input, isSending, user, messages, loadCartAndOrders, ttsEnabled, language, router]
   );
 
   function toggleVoiceInput() {
@@ -648,7 +684,7 @@ export default function TwiggyGenieApp() {
       start: () => void;
       stop: () => void;
     })();
-    rec.lang = "en-IN";
+    rec.lang = getSpeechLocale(language);
     rec.interimResults = false;
     rec.onresult = (event) => {
       const transcript = event.results[0]?.[0]?.transcript || "";
@@ -664,6 +700,30 @@ export default function TwiggyGenieApp() {
   }
 
   const quickPrompts = useMemo(() => {
+    if (language === "hi") {
+      return [
+        "₹300 के अंदर तीखा शाकाहारी खाना 30 मिनट में",
+        "हल्का जैन लंच बताओ",
+        "कुछ अच्छा बताओ",
+        "मेरा ऑर्डर ट्रैक करो",
+      ];
+    }
+    if (language === "ta") {
+      return [
+        "₹300க்குள் காரமான சைவ உணவு 30 நிமிடத்தில்",
+        "இனிப்பு ₹150க்குள்",
+        "ஏதாவது நல்ல உணவு சொல்லு",
+        "என் ஆர்டர் நிலை என்ன?",
+      ];
+    }
+    if (language === "kn") {
+      return [
+        "₹300 ಒಳಗೆ ಖಾರವಾದ ಸಸ್ಯಾಹಾರಿ ಊಟ 30 ನಿಮಿಷದಲ್ಲಿ",
+        "ಲಘು ಜೈನ್ ಊಟ ತೋರಿಸಿ",
+        "ಏನಾದರೂ ಚೆನ್ನಾಗಿರುವುದು ಹೇಳಿ",
+        "ನನ್ನ ಆರ್ಡರ್ ಸ್ಥಿತಿ ಏನು?",
+      ];
+    }
     const prompts = [
       getTimeMealChip(),
       "Order something spicy under ₹300 in 30 mins, no peanuts",
@@ -675,7 +735,7 @@ export default function TwiggyGenieApp() {
       prompts.unshift(`Order my usual from ${preferences.favoriteRestaurantName}`);
     }
     return prompts;
-  }, [preferences]);
+  }, [preferences, language]);
 
   const activeStageIndex = activeOrder
     ? ORDER_STAGES.indexOf(activeOrder.status)
@@ -700,10 +760,35 @@ export default function TwiggyGenieApp() {
                 </span>
               </div>
               <p className="text-xs text-zinc-500">
-                Safe AI food ordering across 6 Indian cities
+                {ui.subtitle}
               </p>
             </div>
           </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* 4-Language Switcher: English, Hindi, Tamil, Kannada */}
+            <div
+              role="group"
+              aria-label="Select language"
+              className="flex items-center gap-0.5 rounded-full border border-zinc-200 bg-zinc-50 p-0.5"
+            >
+              <Globe className="ml-2 mr-1 h-3.5 w-3.5 text-zinc-500" />
+              {SUPPORTED_LANGUAGES.map((l) => (
+                <button
+                  key={l.code}
+                  type="button"
+                  onClick={() => changeLanguage(l.code)}
+                  title={`${l.label} (${l.regionHint})`}
+                  className={`rounded-full px-2 py-1 text-[11px] font-semibold transition ${
+                    language === l.code
+                      ? "bg-zinc-900 text-white shadow-xs"
+                      : "text-zinc-600 hover:bg-zinc-200/70"
+                  }`}
+                >
+                  {l.shortLabel}
+                </button>
+              ))}
+            </div>
 
           {user ? (
             <div className="flex flex-wrap items-center gap-2">
@@ -731,7 +816,7 @@ export default function TwiggyGenieApp() {
                 className="flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-700 hover:border-orange-400 hover:text-orange-600"
               >
                 <Plug className="h-3.5 w-3.5 text-orange-500" />
-                Connect MCP
+                {ui.connectMcp}
               </button>
 
               <button
@@ -764,10 +849,11 @@ export default function TwiggyGenieApp() {
                 onClick={() => setAuthModalOpen(true)}
                 className="rounded-full bg-orange-500 px-4 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-orange-600"
               >
-                Sign In / Demo
+                {ui.signInDemo}
               </button>
             </div>
           )}
+          </div>
         </div>
 
         {/* Sub-navigation tabs */}
@@ -785,7 +871,7 @@ export default function TwiggyGenieApp() {
               }`}
             >
               <Bot className="h-3.5 w-3.5" />
-              Genie AI Chat
+              {ui.chatTab}
             </button>
             <button
               onClick={() => {
@@ -799,7 +885,7 @@ export default function TwiggyGenieApp() {
               }`}
             >
               <Store className="h-3.5 w-3.5" />
-              Explore Restaurants (120)
+              {ui.exploreTab}
             </button>
           </div>
 
@@ -830,10 +916,10 @@ export default function TwiggyGenieApp() {
               <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
                 <div>
                   <h2 className="text-sm font-bold text-zinc-900">
-                    Start ordering in 1 click (Incognito-ready)
+                    {ui.signInBannerTitle}
                   </h2>
                   <p className="mt-0.5 text-xs text-zinc-600">
-                    Pick a seeded profile to test diet, allergen, and preference memory guardrails, or create your own account.
+                    {ui.signInBannerDesc}
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -865,7 +951,7 @@ export default function TwiggyGenieApp() {
               {/* Quick Chips Bar */}
               <div className="flex items-center gap-2 overflow-x-auto border-b border-zinc-100 bg-zinc-50/70 px-4 py-2.5">
                 <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
-                  Try:
+                  {ui.tryLabel}
                 </span>
                 {quickPrompts.map((prompt) => (
                   <button
@@ -1012,7 +1098,7 @@ export default function TwiggyGenieApp() {
                                 onClick={() => sendMessage("yes")}
                                 className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                               >
-                                Confirm &amp; Place Order
+                                {ui.confirmAndPlace}
                               </button>
                               <button
                                 type="button"
@@ -1020,7 +1106,7 @@ export default function TwiggyGenieApp() {
                                 onClick={() => setInput("Swap for something less spicy")}
                                 className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
                               >
-                                Edit Order
+                                {ui.editOrder}
                               </button>
                             </div>
                           </div>
@@ -1072,7 +1158,7 @@ export default function TwiggyGenieApp() {
                   onChange={(e) => setInput(e.target.value)}
                   placeholder={
                     user
-                      ? `Ask Genie in English or Hinglish (${user.city}, ${user.diet})...`
+                      ? `${ui.inputPlaceholder} (${user.city}, ${user.diet})`
                       : "Sign in or pick a Demo account above to chat with Genie..."
                   }
                   className="flex-1 rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm focus:border-orange-400 focus:bg-white focus:outline-none"
@@ -1084,7 +1170,7 @@ export default function TwiggyGenieApp() {
                   className="flex items-center gap-1.5 rounded-xl bg-orange-500 px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-orange-600 disabled:opacity-50"
                 >
                   <Send className="h-4 w-4" />
-                  <span className="hidden sm:inline">Send</span>
+                  <span className="hidden sm:inline">{ui.send}</span>
                 </button>
               </form>
             </div>
@@ -1145,7 +1231,7 @@ export default function TwiggyGenieApp() {
                       onChange={(e) => setExploreOpenOnly(e.target.checked)}
                       className="rounded border-zinc-300 text-orange-500"
                     />
-                    Open restaurants only
+                    {ui.openOnly}
                   </label>
                   <span>Showing {restaurants.length} restaurants</span>
                 </div>
@@ -1331,7 +1417,7 @@ export default function TwiggyGenieApp() {
             <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
               <div className="flex items-center gap-2">
                 <ShoppingBag className="h-4 w-4 text-orange-500" />
-                <h2 className="text-sm font-bold text-zinc-900">Live Cart</h2>
+                <h2 className="text-sm font-bold text-zinc-900">{ui.liveCart}</h2>
               </div>
               {cart && cart.items.length > 0 && (
                 <button
@@ -1339,7 +1425,7 @@ export default function TwiggyGenieApp() {
                   className="flex items-center gap-1 text-xs text-zinc-500 hover:text-red-600"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  Clear
+                  {ui.clear}
                 </button>
               )}
             </div>
@@ -1358,7 +1444,7 @@ export default function TwiggyGenieApp() {
               <div className="py-6 text-center">
                 <Utensils className="mx-auto h-7 w-7 text-zinc-300" />
                 <p className="mt-2 text-xs text-zinc-500">
-                  Your cart is empty. Ask Genie to add dishes or browse the menu.
+                  {ui.emptyCart}
                 </p>
               </div>
             ) : (
@@ -1432,7 +1518,7 @@ export default function TwiggyGenieApp() {
                     className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 py-2.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
                   >
                     <Lock className="h-3.5 w-3.5" />
-                    Pay &amp; Checkout (UPI / Card / Razorpay)
+                    {ui.payAndCheckout}
                   </button>
                   <button
                     onClick={() => {
@@ -1443,7 +1529,7 @@ export default function TwiggyGenieApp() {
                     disabled={isSending}
                     className="w-full rounded-xl border border-orange-300 bg-orange-50 py-2 text-xs font-semibold text-orange-700 hover:bg-orange-100 disabled:opacity-50"
                   >
-                    Preview Order in Genie Chat
+                    {ui.previewInChat}
                   </button>
                 </div>
               </div>
@@ -1459,7 +1545,7 @@ export default function TwiggyGenieApp() {
                     className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-200 bg-zinc-50 py-2 text-xs font-semibold text-zinc-700 hover:border-orange-300 hover:bg-orange-50 hover:text-orange-700"
                   >
                     <Users className="h-3.5 w-3.5" />
-                    Start Group Order Link
+                    {ui.startGroupLink}
                   </button>
                 ) : (
                   <div className="space-y-2 rounded-xl border border-orange-200 bg-orange-50/50 p-3 text-xs">
@@ -1517,7 +1603,7 @@ export default function TwiggyGenieApp() {
             <div className="rounded-2xl border border-zinc-200 bg-white p-4 shadow-xs">
               <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
                 <div>
-                  <h2 className="text-sm font-bold text-zinc-900">Live Order Tracker</h2>
+                  <h2 className="text-sm font-bold text-zinc-900">{ui.liveOrderTracker}</h2>
                   <p className="font-mono text-[11px] text-zinc-500">
                     {activeOrder.id} · {activeOrder.restaurantName}
                   </p>

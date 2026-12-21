@@ -19,7 +19,7 @@ See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for system diagrams, data models, and
 | **G1** | Streaming SSE replies with collapsible MCP tool-call trace | Implemented | `src/components/TwiggyGenieApp.tsx` |
 | **G2** | Preference memory from past orders ("your usual from ...") | Implemented | `getUserPreferences` in `src/lib/commerce.ts` |
 | **G3** | Live order tracking pushed over SSE | Implemented | `/api/orders/[id]/stream` + Live Order Tracker |
-| **Bonus** | Voice ordering (STT/TTS), Hinglish, time-of-day chips, Live SSE Group Order (`/group/[code]`), E2E Encrypted Razorpay Checkout + Webhook + Idempotent Refunds | Implemented | Web Speech API + bilingual NLU + `/api/group/[code]/stream` + AES-256-GCM / HMAC-SHA256 `/api/payments/*` |
+| **Bonus** | Voice ordering (STT/TTS), 4 Languages (English, हिन्दी, தமிழ், ಕನ್ನಡ) + Hinglish, Live SSE Group Order (`/group/[code]`), E2E Encrypted Razorpay Checkout + Webhook + Idempotent Refunds | Implemented | Web Speech API (`en-IN`/`hi-IN`/`ta-IN`/`kn-IN`) + `src/lib/i18n.ts` + `/api/group/[code]/stream` + AES-256-GCM / HMAC-SHA256 `/api/payments/*` |
 
 ---
 

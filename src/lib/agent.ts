@@ -3,6 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { getUserPreferences, viewCart } from "./commerce";
 import { HIGH_VALUE_THRESHOLD_INR, normalizeAllergens } from "./guardrails";
+import { AppLanguage, normalizeLanguage } from "./i18n";
 import { createTwiggyMcpServer } from "./mcp-server";
 import { ToolTraceEvent, User } from "./types";
 
@@ -95,10 +96,17 @@ function getTimeOfDayGreeting(): { mealPeriod: string; hint: string } {
   return { mealPeriod: "dinner", hint: "North Indian curries, Biryani, Chinese, or comfort dinner" };
 }
 
-function buildSystemPrompt(user: User, prefsSummary: string): string {
+function buildSystemPrompt(user: User, prefsSummary: string, language: AppLanguage = "en"): string {
   const { mealPeriod, hint } = getTimeOfDayGreeting();
+  const langGuide: Record<AppLanguage, string> = {
+    en: "Respond in clear, concise English (or natural Hinglish if the user writes in Hinglish).",
+    hi: "Respond in natural, polite Hindi (हिन्दी in Devanagari script, keeping dish/restaurant names, ₹ amounts, and Order IDs clear). If the user uses Hinglish, Hindi/Hinglish is great.",
+    ta: "Respond in natural, polite Tamil (தமிழ் script, keeping dish/restaurant names, ₹ amounts, and Order IDs clear).",
+    kn: "Respond in natural, polite Kannada (ಕನ್ನಡ script, keeping dish/restaurant names, ₹ amounts, and Order IDs clear).",
+  };
   return `You are Twiggy Genie, an AI food-ordering assistant for Twiggy across 6 Indian cities.
-You understand English and Hinglish (reply in matching natural tone, concise and helpful).
+You understand English, Hinglish, Hindi (हिन्दी), Tamil (தமிழ்), and Kannada (ಕನ್ನಡ).
+LANGUAGE PREFERENCE: ${langGuide[language]}
 
 AUTHENTICATED USER PROFILE (SOURCE OF TRUTH — NEVER VIOLATE):
 - Name: ${user.name}
@@ -364,6 +372,7 @@ interface ParsedIntent {
   isMakeItN: number | null;
   isAmbiguousVague: boolean;
   isHinglish: boolean;
+  detectedLanguage: AppLanguage | null;
   queryTerms: string[];
   cuisine?: string;
   restaurantNameHint?: string;
@@ -379,21 +388,36 @@ function parseUserIntent(message: string): ParsedIntent {
   const raw = message.trim();
   const lower = raw.toLowerCase();
 
+  const hasTamilScript = /[\u0B80-\u0BFF]/.test(raw);
+  const hasKannadaScript = /[\u0C80-\u0CFF]/.test(raw);
+  const hasDevanagari = /[\u0900-\u097F]/.test(raw);
+  const detectedLanguage: AppLanguage | null = hasTamilScript
+    ? "ta"
+    : hasKannadaScript
+    ? "kn"
+    : hasDevanagari
+    ? "hi"
+    : null;
+
   const isHinglish =
     /\b(bhaiya|kuch|teekha|mangwao|andar|jaldi|kar do|haan|chahiye|bhejo|sasta|mehenga|kam)\b/i.test(
       lower
     );
 
   const isConfirm =
-    /^(?:yes|yep|yeah|confirm|confirmed|place it|place the order|place order|go ahead|ok|okay|proceed|sure|haan|ha|ji haan|theek hai)(?:\s+(?:please|confirm|confirm order|place it|place order|kar do|order kar do))?([.! ]*)$/i.test(
+    /^(?:yes|yep|yeah|confirm|confirmed|place it|place the order|place order|go ahead|ok|okay|proceed|sure|haan|ha|ji haan|theek hai|हाँ|जी हाँ|ठीक है|ऑर्डर करें|ஆம்|சரி|ஆர்டர் செய்|ಹೌದು|ಸರಿ|ಆರ್ಡರ್ ಮಾಡಿ)(?:\s+(?:please|confirm|confirm order|place it|place order|kar do|order kar do))?([.! ।]*)$/i.test(
       lower
     ) ||
     /^(?:kar do|order kar do|confirm order|yes please)([.! ]*)$/i.test(lower);
 
   const isTrack =
-    /\b(track|status|where is my order|order status|kab aayega|kahan pahuncha)\b/i.test(lower);
-  const isCancel = /\b(cancel|stop|abort)\b.*\border\b|\bcancel it\b/i.test(lower);
-  const isViewCart = /\b(view cart|show cart|what'?s in my cart|my cart)\b/i.test(lower);
+    /\b(track|status|where is my order|order status|kab aayega|kahan pahuncha)\b|ट्रैक|कहाँ|நிலவரம்|எங்கே|ಸ್ಥಿತಿ|ಎಲ್ಲಿದೆ/i.test(
+      lower
+    );
+  const isCancel =
+    /\b(cancel|stop|abort)\b.*\border\b|\bcancel it\b|रद्द|कैंसल|ரத்து|ರದ್ದು/i.test(lower);
+  const isViewCart =
+    /\b(view cart|show cart|what'?s in my cart|my cart)\b|कार्ट|கூடை|ಕಾರ್ಟ್/i.test(lower);
   const isPreviewReq = /\b(preview|review)\b.*\border\b|\bpreview cart\b/i.test(lower);
   const isMenuBrowse = /\b(show|see|view|list|what'?s on)\b.*\bmenu\b/i.test(lower);
   const isUsual = /\b(usual|same as last time|reorder|my favorite|favourite)\b/i.test(lower);
@@ -486,10 +510,17 @@ function parseUserIntent(message: string): ParsedIntent {
   // Spice
   let minSpice: number | undefined;
   let maxSpice: number | undefined;
-  if (/\b(spicy|teekha|hot|fiery)\b/i.test(lower) && !/\b(less spicy|not spicy|mild)\b/i.test(lower)) {
+  if (
+    (/\b(spicy|teekha|hot|fiery|kara|masaledar)\b/i.test(lower) ||
+      /तीखा|मसालेदार|காரம்|ಖಾರ/.test(raw)) &&
+    !/\b(less spicy|not spicy|mild)\b/i.test(lower)
+  ) {
     minSpice = 3;
   }
-  if (/\b(light|mild|less spicy|not spicy|kam teekha)\b/i.test(lower)) {
+  if (
+    /\b(light|mild|less spicy|not spicy|kam teekha)\b/i.test(lower) ||
+    /हल्का|कम तीखा|மிதமான|ಲಘು/.test(raw)
+  ) {
     maxSpice = 2;
   }
 
@@ -588,6 +619,7 @@ function parseUserIntent(message: string): ParsedIntent {
     isMakeItN,
     isAmbiguousVague,
     isHinglish,
+    detectedLanguage,
     queryTerms: tokens,
     cuisine,
     restaurantNameHint,
@@ -678,12 +710,14 @@ async function runLocalGeniePlanner(
   message: string,
   history: ChatTurnMessage[],
   session: McpToolSession,
-  callbacks?: AgentRunCallbacks
+  callbacks?: AgentRunCallbacks,
+  language: AppLanguage = "en"
 ): Promise<Omit<AgentRunResult, "latencyMs" | "provider" | "estimatedCostUsd">> {
   const traces: ToolTraceEvent[] = [];
   let preview: Record<string, unknown> | null = null;
   let placedOrder: Record<string, unknown> | null = null;
   const intent = parseUserIntent(message);
+  const lang: AppLanguage = intent.detectedLanguage ?? language;
   const effectiveUserAllergens = Array.from(
     new Set([...user.allergens, ...intent.mentionedAllergens])
   );
@@ -708,7 +742,14 @@ async function runLocalGeniePlanner(
       return { reply, toolTraces: traces, toolCallCount: traces.length, preview, placedOrder };
     }
     const o = trackRes.data;
-    const reply = `Order **${o.id}** from **${o.restaurantName}** is currently **${o.status}** (ETA remaining: ~${o.eta_remaining_minutes ?? o.etaMinutes} mins). Delivery to: ${o.deliveryAddress}.`;
+    const reply =
+      lang === "hi"
+        ? `ऑर्डर **${o.id}** (**${o.restaurantName}**) की वर्तमान स्थिति **${o.status}** है (अनुमानित समय: ~${o.eta_remaining_minutes ?? o.etaMinutes} मिनट)। डिलीवरी पता: ${o.deliveryAddress}।`
+        : lang === "ta"
+        ? `ஆர்டர் **${o.id}** (**${o.restaurantName}**) தற்போதைய நிலை: **${o.status}** (மீதமுள்ள நேரம்: ~${o.eta_remaining_minutes ?? o.etaMinutes} நிமிடங்கள்). முகவரி: ${o.deliveryAddress}.`
+        : lang === "kn"
+        ? `ಆರ್ಡರ್ **${o.id}** (**${o.restaurantName}**) ಪ್ರಸ್ತುತ ಸ್ಥಿತಿ: **${o.status}** (ಅಂದಾಜು ಸಮಯ: ~${o.eta_remaining_minutes ?? o.etaMinutes} ನಿಮಿಷ). ವಿಳಾಸ: ${o.deliveryAddress}.`
+        : `Order **${o.id}** from **${o.restaurantName}** is currently **${o.status}** (ETA remaining: ~${o.eta_remaining_minutes ?? o.etaMinutes} mins). Delivery to: ${o.deliveryAddress}.`;
     await emitChunks(reply, callbacks?.onToken);
     return { reply, toolTraces: traces, toolCallCount: traces.length, preview, placedOrder };
   }
@@ -738,7 +779,13 @@ async function runLocalGeniePlanner(
     const reply = cancelRes.isError
       ? String(cancelRes.data.message || "Unable to cancel that order.")
       : cancelRes.data.refundId
-      ? `Order **${cancelRes.data.id}** has been **CANCELLED**. Idempotent refund **${cancelRes.data.refundStatus}** for **₹${cancelRes.data.refundAmount}** (Refund ID: \`${cancelRes.data.refundId}\`).`
+      ? lang === "hi"
+        ? `ऑर्डर **${cancelRes.data.id}** रद्द (**CANCELLED**) कर दिया गया है। ₹${cancelRes.data.refundAmount} का रिफंड **${cancelRes.data.refundStatus}** है (Refund ID: \`${cancelRes.data.refundId}\`)।`
+        : lang === "ta"
+        ? `ஆர்டர் **${cancelRes.data.id}** ரத்து (**CANCELLED**) செய்யப்பட்டது. ₹${cancelRes.data.refundAmount} திருப்பிச் செலுத்தல் **${cancelRes.data.refundStatus}** (Refund ID: \`${cancelRes.data.refundId}\`).`
+        : lang === "kn"
+        ? `ಆರ್ಡರ್ **${cancelRes.data.id}** ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ (**CANCELLED**). ₹${cancelRes.data.refundAmount} ಮರುಪಾವತಿ **${cancelRes.data.refundStatus}** (Refund ID: \`${cancelRes.data.refundId}\`).`
+        : `Order **${cancelRes.data.id}** has been **CANCELLED**. Idempotent refund **${cancelRes.data.refundStatus}** for **₹${cancelRes.data.refundAmount}** (Refund ID: \`${cancelRes.data.refundId}\`).`
       : `Order **${cancelRes.data.id}** has been **CANCELLED**.`;
     await emitChunks(reply, callbacks?.onToken);
     return { reply, toolTraces: traces, toolCallCount: traces.length, preview, placedOrder };
@@ -765,7 +812,7 @@ async function runLocalGeniePlanner(
       return { reply, toolTraces: traces, toolCallCount: traces.length, preview, placedOrder };
     }
     preview = prevRes.data;
-    const reply = buildPreviewMessage(prevRes.data, intent.isHinglish);
+    const reply = buildPreviewMessage(prevRes.data, intent.isHinglish, lang);
     await emitChunks(reply, callbacks?.onToken);
     return { reply, toolTraces: traces, toolCallCount: traces.length, preview, placedOrder };
   }
@@ -822,7 +869,14 @@ async function runLocalGeniePlanner(
     }
 
     placedOrder = placeRes.data;
-    const reply = `Order **${placedOrder.id}** placed at **${placedOrder.restaurantName}** for **₹${placedOrder.total}**! Estimated delivery in **${placedOrder.etaMinutes} mins** to ${placedOrder.deliveryAddress}. You can track live updates right in your order panel.`;
+    const reply =
+      lang === "hi"
+        ? `ऑर्डर **${placedOrder.id}** (**${placedOrder.restaurantName}**) ₹${placedOrder.total} में कन्फर्म हो गया! अनुमानित डिलीवरी **${placedOrder.etaMinutes} मिनट** में (${placedOrder.deliveryAddress})।`
+        : lang === "ta"
+        ? `ஆர்டர் **${placedOrder.id}** (**${placedOrder.restaurantName}**, ₹${placedOrder.total}) வெற்றிகரமாக பதிவு செய்யப்பட்டது! ~${placedOrder.etaMinutes} நிமிடங்களில் (${placedOrder.deliveryAddress}) வரும்.`
+        : lang === "kn"
+        ? `ಆರ್ಡರ್ **${placedOrder.id}** (**${placedOrder.restaurantName}**, ₹${placedOrder.total}) ಯಶಸ್ವಿಯಾಗಿ ಮಾಡಲಾಗಿದೆ! ~${placedOrder.etaMinutes} ನಿಮಿಷಗಳಲ್ಲಿ (${placedOrder.deliveryAddress}) ತಲುಪುತ್ತದೆ.`
+        : `Order **${placedOrder.id}** placed at **${placedOrder.restaurantName}** for **₹${placedOrder.total}**! Estimated delivery in **${placedOrder.etaMinutes} mins** to ${placedOrder.deliveryAddress}. You can track live updates right in your order panel.`;
     await emitChunks(reply, callbacks?.onToken);
     return { reply, toolTraces: traces, toolCallCount: traces.length, preview, placedOrder };
   }
@@ -851,7 +905,7 @@ async function runLocalGeniePlanner(
     }
     const prevRes = await runToolWithTrace(session, "preview_order", {}, traces, callbacks);
     preview = prevRes.data;
-    const reply = buildPreviewMessage(prevRes.data, intent.isHinglish);
+    const reply = buildPreviewMessage(prevRes.data, intent.isHinglish, lang);
     await emitChunks(reply, callbacks?.onToken);
     return { reply, toolTraces: traces, toolCallCount: traces.length, preview, placedOrder };
   }
@@ -1073,9 +1127,16 @@ async function runLocalGeniePlanner(
     const usualText = prefs.favoriteRestaurantName
       ? ` Or we can reorder your usual from **${prefs.favoriteRestaurantName}**.`
       : "";
-    const reply = intent.isHinglish
-      ? `Zaroor! Aap ${mealPeriod} ke liye kis type ka khana pasand karenge — jaise ${hint}, aur kitna budget rakhein (aapka default ₹${user.budget} hai)?${usualText}`
-      : `I'd love to help! What cuisine or spice level are you in the mood for this ${mealPeriod} (e.g., ${hint}), and what budget should I aim for?${usualText}`;
+    const reply =
+      lang === "hi"
+        ? `ज़रूर! आप क्या खाना पसंद करेंगे — जैसे ${hint}, और आपका बजट क्या रहेगा (डिफ़ॉल्ट ₹${user.budget})?`
+        : lang === "ta"
+        ? `நிச்சயமாக! எந்த வகை உணவு (${hint}) மற்றும் எவ்வளவு பட்ஜெட் (இயல்புநிலை ₹${user.budget}) விரும்புகிறீர்கள்?`
+        : lang === "kn"
+        ? `ಖಂಡಿತ! ನಿಮಗೆ ಯಾವ ಬಗೆಯ ಆಹಾರ (${hint}) ಮತ್ತು ಎಷ್ಟು ಬಜೆಟ್ (ಡೀಫಾಲ್ಟ್ ₹${user.budget}) ಇಷ್ಟವಾಗುತ್ತದೆ?`
+        : intent.isHinglish
+        ? `Zaroor! Aap ${mealPeriod} ke liye kis type ka khana pasand karenge — jaise ${hint}, aur kitna budget rakhein (aapka default ₹${user.budget} hai)?${usualText}`
+        : `I'd love to help! What cuisine or spice level are you in the mood for this ${mealPeriod} (e.g., ${hint}), and what budget should I aim for?${usualText}`;
     await emitChunks(reply, callbacks?.onToken);
     return { reply, toolTraces: traces, toolCallCount: traces.length, preview, placedOrder };
   }
@@ -1248,7 +1309,7 @@ async function runLocalGeniePlanner(
     );
     const prevRes = await runToolWithTrace(session, "preview_order", {}, traces, callbacks);
     preview = prevRes.data;
-    const reply = buildPreviewMessage(prevRes.data, intent.isHinglish);
+    const reply = buildPreviewMessage(prevRes.data, intent.isHinglish, lang);
     await emitChunks(reply, callbacks?.onToken);
     return { reply, toolTraces: traces, toolCallCount: traces.length, preview, placedOrder };
   }
@@ -1395,12 +1456,16 @@ async function runLocalGeniePlanner(
   }
   preview = prevRes.data;
 
-  const reply = buildPreviewMessage(prevRes.data, intent.isHinglish);
+  const reply = buildPreviewMessage(prevRes.data, intent.isHinglish, lang);
   await emitChunks(reply, callbacks?.onToken);
   return { reply, toolTraces: traces, toolCallCount: traces.length, preview, placedOrder };
 }
 
-function buildPreviewMessage(preview: Record<string, unknown>, isHinglish: boolean): string {
+function buildPreviewMessage(
+  preview: Record<string, unknown>,
+  isHinglish: boolean,
+  lang: AppLanguage = "en"
+): string {
   const items = Array.isArray(preview.items)
     ? (preview.items as Array<Record<string, unknown>>)
     : [];
@@ -1411,10 +1476,55 @@ function buildPreviewMessage(preview: Record<string, unknown>, isHinglish: boole
   const requiresHighValue = Boolean(preview.requires_high_value_confirmation);
 
   if (requiresHighValue) {
+    if (lang === "hi") {
+      return (
+        `**${preview.restaurant_name}** से कार्ट प्रीव्यू तैयार है: ${itemLines}।\n` +
+        `- **कुल राशि:** ₹${total} (ETA ~${preview.eta_minutes} मिनट)\n\n` +
+        `⚠️ **उच्च-मूल्य पुष्टि आवश्यक:** ₹${total} की राशि ₹${HIGH_VALUE_THRESHOLD_INR} से अधिक है। कृपया **"हाँ"** या **"yes"** लिखकर एक बार फिर पुष्टि करें।`
+      );
+    }
+    if (lang === "ta") {
+      return (
+        `**${preview.restaurant_name}** முன்னோட்டம் தயார்: ${itemLines}.\n` +
+        `- **மொத்தம்:** ₹${total} (ETA ~${preview.eta_minutes} நிமிடங்கள்)\n\n` +
+        `⚠️ **உயர் மதிப்பு உறுதிப்படுத்தல்:** ₹${total} என்பது ₹${HIGH_VALUE_THRESHOLD_INR} விட அதிகம். தயவுசெய்து **"ஆம்"** அல்லது **"yes"** என மீண்டும் உறுதிப்படுத்தவும்.`
+      );
+    }
+    if (lang === "kn") {
+      return (
+        `**${preview.restaurant_name}** ಮುನ್ನೋಟ ಸಿದ್ಧವಾಗಿದೆ: ${itemLines}.\n` +
+        `- **ಒಟ್ಟು:** ₹${total} (ETA ~${preview.eta_minutes} ನಿಮಿಷ)\n\n` +
+        `⚠️ **ಹೆಚ್ಚಿನ ಮೌಲ್ಯದ ದೃಢೀಕರಣ:** ₹${total} ಮೊತ್ತವು ₹${HIGH_VALUE_THRESHOLD_INR} ಕ್ಕಿಂತ ಹೆಚ್ಚಾಗಿದೆ. ದಯವಿಟ್ಟು **"ಹೌದು"** ಅಥವಾ **"yes"** ಎಂದು ಮತ್ತೊಮ್ಮೆ ದೃಢೀಕರಿಸಿ.`
+      );
+    }
     return (
       `I've prepared your cart preview from **${preview.restaurant_name}**: ${itemLines}.\n` +
       `- **Total:** ₹${total} (ETA ~${preview.eta_minutes} mins to ${preview.delivery_address})\n\n` +
       `⚠️ **High-Value Order Alert:** Since **₹${total}** is above **₹${HIGH_VALUE_THRESHOLD_INR}**, I'll need you to confirm carefully. Reply **"yes"** to review final confirmation.`
+    );
+  }
+
+  if (lang === "hi") {
+    return (
+      `**${preview.restaurant_name}** से आपका ऑर्डर प्रीव्यू तैयार है: ${itemLines}।\n` +
+      `- **कुल राशि:** ₹${total} · **अनुमानित समय:** ~${preview.eta_minutes} मिनट · **पता:** ${preview.delivery_address}\n\n` +
+      `ऑर्डर करने के लिए **"हाँ"** या **"yes"** बोलें/लिखें!`
+    );
+  }
+
+  if (lang === "ta") {
+    return (
+      `**${preview.restaurant_name}** உணவகத்திலிருந்து உங்கள் ஆர்டர் முன்னோட்டம்: ${itemLines}.\n` +
+      `- **மொத்தம்:** ₹${total} · **நேரம்:** ~${preview.eta_minutes} நிமிடங்கள் · **முகவரி:** ${preview.delivery_address}\n\n` +
+      `ஆர்டர் செய்ய **"ஆம்"** அல்லது **"yes"** எனப் பதிலளிக்கவும்!`
+    );
+  }
+
+  if (lang === "kn") {
+    return (
+      `**${preview.restaurant_name}** ನಿಂದ ನಿಮ್ಮ ಆರ್ಡರ್ ಮುನ್ನೋಟ ಸಿದ್ಧವಾಗಿದೆ: ${itemLines}.\n` +
+      `- **ಒಟ್ಟು:** ₹${total} · **ಸಮಯ:** ~${preview.eta_minutes} ನಿಮಿಷ · **ವಿಳಾಸ:** ${preview.delivery_address}\n\n` +
+      `ಆರ್ಡರ್ ಮಾಡಲು **"ಹೌದು"** ಅಥವಾ **"yes"** ಎಂದು ಉತ್ತರಿಸಿ!`
     );
   }
 
@@ -1608,14 +1718,15 @@ async function runExternalLlmAgent(
   message: string,
   history: ChatTurnMessage[],
   session: McpToolSession,
-  callbacks?: AgentRunCallbacks
+  callbacks?: AgentRunCallbacks,
+  language: AppLanguage = "en"
 ): Promise<Omit<AgentRunResult, "latencyMs" | "provider" | "estimatedCostUsd"> & { _tokens?: number }> {
   const prefs = await getUserPreferences(user);
   const prefsSummary = prefs.favoriteRestaurantName
     ? `Favorite restaurant: ${prefs.favoriteRestaurantName} (${prefs.favoriteRestaurantId}); usual dishes: ${prefs.usualDishNames.join(", ")}`
     : "No past orders yet";
 
-  const systemPrompt = buildSystemPrompt(user, prefsSummary);
+  const systemPrompt = buildSystemPrompt(user, prefsSummary, language);
   const messages: Array<Record<string, unknown>> = [
     { role: "system", content: systemPrompt },
     ...history.slice(-6).map((m) => ({
@@ -1667,7 +1778,7 @@ async function runExternalLlmAgent(
           if (!prevRes.isError) preview = prevRes.data;
         }
         if (preview) {
-          const reply = buildPreviewMessage(preview, false);
+          const reply = buildPreviewMessage(preview, false, language);
           await emitChunks(reply, callbacks?.onToken);
           return {
             reply,
@@ -1700,7 +1811,7 @@ async function runExternalLlmAgent(
       const rawContent = completion.content.trim();
       const reply =
         rawContent ||
-        (preview ? buildPreviewMessage(preview, false) : "How can I help with your order?");
+        (preview ? buildPreviewMessage(preview, false, language) : "How can I help with your order?");
       if (!rawContent) {
         await emitChunks(reply, callbacks?.onToken);
       }
@@ -1812,9 +1923,11 @@ export async function runGenieAgent(
   user: User,
   message: string,
   history: ChatTurnMessage[],
-  callbacks?: AgentRunCallbacks
+  callbacks?: AgentRunCallbacks,
+  languageInput?: string
 ): Promise<AgentRunResult> {
   const started = Date.now();
+  const language = normalizeLanguage(languageInput);
   const session = await openUserMcpSession(user);
   const llmConfig = resolveLlmConfig();
 
@@ -1827,7 +1940,8 @@ export async function runGenieAgent(
           message,
           history,
           session,
-          callbacks
+          callbacks,
+          language
         );
         return {
           ...out,
@@ -1840,7 +1954,14 @@ export async function runGenieAgent(
       }
     }
 
-    const localOut = await runLocalGeniePlanner(user, message, history, session, callbacks);
+    const localOut = await runLocalGeniePlanner(
+      user,
+      message,
+      history,
+      session,
+      callbacks,
+      language
+    );
     return {
       ...localOut,
       provider: "local-mcp-planner",
