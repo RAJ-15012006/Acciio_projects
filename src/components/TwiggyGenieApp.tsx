@@ -203,6 +203,7 @@ export default function TwiggyGenieApp() {
   // Voice state
   const [listening, setListening] = useState(false);
   const [ttsEnabled, setTtsEnabled] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState<string | null>(null);
   const recognitionRef = useRef<unknown>(null);
 
   // Cart & Order state
@@ -659,44 +660,102 @@ export default function TwiggyGenieApp() {
     [input, isSending, user, messages, loadCartAndOrders, ttsEnabled, language, router]
   );
 
+  function speakText(text: string) {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      setVoiceStatus("Text-to-Speech is not supported in this browser.");
+      return;
+    }
+    const clean = text.replace(/\*\*/g, "").replace(/`/g, "").trim();
+    if (!clean) return;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(clean);
+    utterance.lang = getSpeechLocale(language);
+    window.speechSynthesis.speak(utterance);
+  }
+
+  function toggleTts() {
+    const next = !ttsEnabled;
+    setTtsEnabled(next);
+    if (!next) {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+      setVoiceStatus(null);
+      return;
+    }
+    const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant" && m.content);
+    if (lastAssistant) {
+      speakText(lastAssistant.content);
+      setVoiceStatus(`Voice replies enabled (${getSpeechLocale(language)})`);
+    }
+  }
+
   function toggleVoiceInput() {
     if (typeof window === "undefined") return;
+    setVoiceStatus(null);
     const SpeechRec =
       (window as unknown as Record<string, unknown>).SpeechRecognition ||
       (window as unknown as Record<string, unknown>).webkitSpeechRecognition;
     if (!SpeechRec) {
-      alert("Voice input requires a browser supporting Web Speech API (Chrome/Edge/Safari).");
+      setVoiceStatus(
+        "Mic Speech-to-Text requires Chrome, Edge, or Safari (not supported in this embedded browser)."
+      );
       return;
     }
 
     if (listening && recognitionRef.current) {
-      (recognitionRef.current as { stop: () => void }).stop();
+      try {
+        (recognitionRef.current as { stop: () => void }).stop();
+      } catch {
+        // ignore stop errors
+      }
       setListening(false);
+      setVoiceStatus(null);
       return;
     }
 
-    const rec = new (SpeechRec as new () => {
-      lang: string;
-      interimResults: boolean;
-      onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
-      onerror: () => void;
-      onend: () => void;
-      start: () => void;
-      stop: () => void;
-    })();
-    rec.lang = getSpeechLocale(language);
-    rec.interimResults = false;
-    rec.onresult = (event) => {
-      const transcript = event.results[0]?.[0]?.transcript || "";
-      if (transcript) {
-        setInput(transcript);
-      }
-    };
-    rec.onerror = () => setListening(false);
-    rec.onend = () => setListening(false);
-    recognitionRef.current = rec;
-    setListening(true);
-    rec.start();
+    try {
+      const rec = new (SpeechRec as new () => {
+        lang: string;
+        interimResults: boolean;
+        onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+        onerror: (e: { error?: string }) => void;
+        onend: () => void;
+        start: () => void;
+        stop: () => void;
+      })();
+      const locale = getSpeechLocale(language);
+      rec.lang = locale;
+      rec.interimResults = false;
+      rec.onresult = (event) => {
+        const transcript = event.results[0]?.[0]?.transcript || "";
+        if (transcript) {
+          setInput(transcript);
+          setVoiceStatus(`Captured (${locale}): "${transcript}"`);
+        }
+      };
+      rec.onerror = (event) => {
+        setListening(false);
+        const code = event?.error || "unknown";
+        setVoiceStatus(
+          code === "not-allowed" || code === "service-not-allowed"
+            ? "Microphone permission blocked. Allow mic access in Chrome/Safari or open http://localhost:3000 in Chrome."
+            : code === "no-speech"
+            ? "No speech detected — click the mic and speak clearly."
+            : `Voice recognition error (${code}).`
+        );
+      };
+      rec.onend = () => setListening(false);
+      recognitionRef.current = rec;
+      setListening(true);
+      setVoiceStatus(`Listening (${locale})... speak now`);
+      rec.start();
+    } catch (err) {
+      setListening(false);
+      setVoiceStatus(
+        err instanceof Error ? `Mic unavailable: ${err.message}` : "Mic unavailable in this browser."
+      );
+    }
   }
 
   const quickPrompts = useMemo(() => {
@@ -1118,6 +1177,20 @@ export default function TwiggyGenieApp() {
                 <div ref={chatEndRef} />
               </div>
 
+              {/* Voice Status Banner */}
+              {voiceStatus && (
+                <div className="flex items-center justify-between border-t border-zinc-100 bg-orange-50/70 px-4 py-1.5 text-xs text-zinc-700">
+                  <span>{voiceStatus}</span>
+                  <button
+                    type="button"
+                    onClick={() => setVoiceStatus(null)}
+                    className="ml-2 font-semibold text-zinc-500 hover:text-zinc-900"
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
+
               {/* Input Bar */}
               <form
                 onSubmit={(e) => {
@@ -1141,7 +1214,7 @@ export default function TwiggyGenieApp() {
 
                 <button
                   type="button"
-                  onClick={() => setTtsEnabled((v) => !v)}
+                  onClick={toggleTts}
                   title={ttsEnabled ? "Disable voice replies" : "Read replies aloud"}
                   className={`rounded-xl border p-2.5 transition ${
                     ttsEnabled
