@@ -106,6 +106,10 @@ export interface OrderTimelineEntry {
   note: string;
 }
 
+export type PaymentMethod = "upi" | "card" | "netbanking" | "wallet" | "cod";
+
+export type PaymentStatus = "PENDING" | "PAID" | "COD_DUE" | "FAILED";
+
 export interface Order {
   id: string;
   userId: string;
@@ -124,6 +128,12 @@ export interface Order {
   updatedAt: string;
   timeline: OrderTimelineEntry[];
   cancellationReason?: string;
+  paymentStatus?: PaymentStatus;
+  paymentMethod?: PaymentMethod;
+  paymentLabel?: string;
+  paymentTxnId?: string;
+  paymentGateway?: "razorpay" | "twiggy-e2e-razorpay-sandbox";
+  checkoutUrl?: string;
 }
 
 export interface ToolTraceEvent {

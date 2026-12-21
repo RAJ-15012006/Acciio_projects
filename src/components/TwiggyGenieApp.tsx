@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   Bot,
@@ -10,7 +11,9 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  CreditCard,
   Flame,
+  Lock,
   LogOut,
   MapPin,
   Mic,
@@ -140,6 +143,7 @@ function getTimeMealChip(): string {
 }
 
 export default function TwiggyGenieApp() {
+  const router = useRouter();
   const [user, setUser] = useState<PublicUser | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [preferences, setPreferences] = useState<UserPreferences | null>(null);
@@ -182,6 +186,7 @@ export default function TwiggyGenieApp() {
     items: Array<{ name: string; quantity: number; addedBy: string }>;
   } | null>(null);
   const [groupCopied, setGroupCopied] = useState(false);
+  const [redirectingCheckoutId, setRedirectingCheckoutId] = useState<string | null>(null);
 
   // Explore state
   const [restaurants, setRestaurants] = useState<RestaurantCardItem[]>([]);
@@ -233,8 +238,15 @@ export default function TwiggyGenieApp() {
       const oData = await ordersRes.json();
       const list = (oData.orders || []) as Order[];
       setOrders(list);
+      const paidParam =
+        typeof window !== "undefined"
+          ? new URLSearchParams(window.location.search).get("paidOrder")
+          : null;
       const current =
-        list.find((o) => o.status !== "DELIVERED" && o.status !== "CANCELLED") ?? list[0] ?? null;
+        (paidParam ? list.find((o) => o.id === paidParam) : undefined) ??
+        list.find((o) => o.status !== "DELIVERED" && o.status !== "CANCELLED") ??
+        list[0] ??
+        null;
       setActiveOrder(current);
     }
   }, [user]);
@@ -406,6 +418,35 @@ export default function TwiggyGenieApp() {
     }
   }
 
+  async function directCheckoutFromCart() {
+    if (!user || !cart || cart.items.length === 0) return;
+    setCartNotice(null);
+    if (cart.requires_high_value_confirmation) {
+      setActiveTab("chat");
+      setMobilePane("main");
+      sendMessage("preview my order");
+      return;
+    }
+    const prevRes = await fetch("/api/orders/preview", { method: "POST" });
+    const prev = await prevRes.json();
+    if (!prevRes.ok || !prev.confirmation_id) {
+      setCartNotice(prev.message || "Unable to preview order");
+      return;
+    }
+    const ordRes = await fetch("/api/orders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ confirmation_id: prev.confirmation_id }),
+    });
+    const order = await ordRes.json();
+    if (!ordRes.ok) {
+      setCartNotice(order.message || "Could not place order");
+      return;
+    }
+    setRedirectingCheckoutId(order.id);
+    router.push(`/checkout/${order.id}`);
+  }
+
   async function advanceSimulatorStep(orderId: string) {
     const res = await fetch(`/api/orders/${orderId}/advance`, { method: "POST" });
     if (res.ok) {
@@ -516,11 +557,18 @@ export default function TwiggyGenieApp() {
             } else if (eventLine === "cart") {
               setCart(payload as CartState);
             } else if (eventLine === "order_placed") {
+              const placed = payload as Order;
               setMessages((prev) =>
                 prev.map((m) => (m.id === assistantId ? { ...m, placedOrder: payload } : m))
               );
-              setActiveOrder(payload as Order);
+              setActiveOrder(placed);
               await loadCartAndOrders();
+              if (placed.paymentStatus === "PENDING") {
+                setRedirectingCheckoutId(placed.id);
+                setTimeout(() => {
+                  router.push(`/checkout/${placed.id}`);
+                }, 700);
+              }
             } else if (eventLine === "done") {
               finalReplyText = payload.reply || finalReplyText;
               setMessages((prev) =>
@@ -1373,17 +1421,27 @@ export default function TwiggyGenieApp() {
                   </div>
                 )}
 
-                <button
-                  onClick={() => {
-                    setActiveTab("chat");
-                    setMobilePane("main");
-                    sendMessage("preview my order");
-                  }}
-                  disabled={isSending}
-                  className="w-full rounded-xl bg-orange-500 py-2.5 text-xs font-semibold text-white hover:bg-orange-600 disabled:opacity-50"
-                >
-                  Preview Order in Genie
-                </button>
+                <div className="space-y-2">
+                  <button
+                    onClick={directCheckoutFromCart}
+                    disabled={isSending}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 py-2.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    Pay &amp; Checkout (UPI / Card / Razorpay)
+                  </button>
+                  <button
+                    onClick={() => {
+                      setActiveTab("chat");
+                      setMobilePane("main");
+                      sendMessage("preview my order");
+                    }}
+                    disabled={isSending}
+                    className="w-full rounded-xl border border-orange-300 bg-orange-50 py-2 text-xs font-semibold text-orange-700 hover:bg-orange-100 disabled:opacity-50"
+                  >
+                    Preview Order in Genie Chat
+                  </button>
+                </div>
               </div>
             )}
 
@@ -1503,6 +1561,43 @@ export default function TwiggyGenieApp() {
                   <span>{activeOrder.cancellationReason || "Order cancelled"}</span>
                 </div>
               )}
+
+              {redirectingCheckoutId && (
+                <div className="mt-3 flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-800">
+                  <Lock className="h-3.5 w-3.5 animate-pulse" />
+                  Redirecting to encrypted Razorpay Checkout ({redirectingCheckoutId})...
+                </div>
+              )}
+
+              <div className="mt-3 flex items-center justify-between rounded-xl border border-zinc-100 bg-zinc-50 px-3 py-2 text-xs">
+                <div className="flex items-center gap-1.5">
+                  {activeOrder.paymentStatus === "PAID" || activeOrder.paymentStatus === "COD_DUE" ? (
+                    <>
+                      <Lock className="h-3.5 w-3.5 text-emerald-600" />
+                      <span className="font-semibold text-emerald-700">
+                        {activeOrder.paymentStatus === "COD_DUE" ? "COD Confirmed" : "Paid (E2E)"}
+                      </span>
+                      {activeOrder.paymentLabel && (
+                        <span className="text-zinc-500">· {activeOrder.paymentLabel}</span>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <CreditCard className="h-3.5 w-3.5 text-blue-600" />
+                      <span className="font-medium text-zinc-700">Payment Pending</span>
+                    </>
+                  )}
+                </div>
+                {(!activeOrder.paymentStatus || activeOrder.paymentStatus === "PENDING") &&
+                  activeOrder.status !== "CANCELLED" && (
+                    <button
+                      onClick={() => router.push(`/checkout/${activeOrder.id}`)}
+                      className="rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
+                    >
+                      Pay Now →
+                    </button>
+                  )}
+              </div>
 
               <div className="mt-3 flex flex-wrap gap-2 border-t border-zinc-100 pt-3">
                 {activeOrder.status !== "DELIVERED" && activeOrder.status !== "CANCELLED" && (

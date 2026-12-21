@@ -614,8 +614,9 @@ export async function placeOrder(user: User, params: PlaceOrderParams) {
   await db.markConfirmationUsed(conf.confirmationId);
 
   const nowIso = new Date().toISOString();
+  const orderId = `ORD-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
   const order: Order = {
-    id: `ORD-${crypto.randomBytes(4).toString("hex").toUpperCase()}`,
+    id: orderId,
     userId: user.id,
     restaurantId: rest.id,
     restaurantName: rest.name,
@@ -630,11 +631,13 @@ export async function placeOrder(user: User, params: PlaceOrderParams) {
     etaMinutes: conf.etaMinutes,
     placedAt: nowIso,
     updatedAt: nowIso,
+    paymentStatus: "PENDING",
+    checkoutUrl: `/checkout/${orderId}`,
     timeline: [
       {
         status: "PLACED",
         at: nowIso,
-        note: "Order placed and sent to restaurant",
+        note: "Order placed — awaiting encrypted payment checkout",
       },
     ],
   };

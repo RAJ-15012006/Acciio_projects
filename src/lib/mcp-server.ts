@@ -350,6 +350,8 @@ export function createTwiggyMcpServer(user: User): McpServer {
         placedAt: z.string(),
         updatedAt: z.string(),
         timeline: z.array(TimelineEntrySchema),
+        paymentStatus: z.string().optional(),
+        checkoutUrl: z.string().optional(),
       },
     },
     async (args) => {
@@ -390,6 +392,11 @@ export function createTwiggyMcpServer(user: User): McpServer {
         updatedAt: z.string(),
         timeline: z.array(TimelineEntrySchema),
         cancellationReason: z.string().optional(),
+        paymentStatus: z.string().optional(),
+        paymentMethod: z.string().optional(),
+        paymentLabel: z.string().optional(),
+        paymentTxnId: z.string().optional(),
+        checkoutUrl: z.string().optional(),
       },
     },
     async (args) => {
@@ -429,6 +436,11 @@ export function createTwiggyMcpServer(user: User): McpServer {
         updatedAt: z.string(),
         timeline: z.array(TimelineEntrySchema),
         cancellationReason: z.string().optional(),
+        paymentStatus: z.string().optional(),
+        paymentMethod: z.string().optional(),
+        paymentLabel: z.string().optional(),
+        paymentTxnId: z.string().optional(),
+        checkoutUrl: z.string().optional(),
       },
     },
     async (args) => {

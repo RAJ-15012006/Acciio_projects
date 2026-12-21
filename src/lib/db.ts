@@ -338,8 +338,20 @@ async function ensurePgReady(pool: Pool): Promise<void> {
           placed_at TIMESTAMPTZ NOT NULL,
           updated_at TIMESTAMPTZ NOT NULL,
           timeline JSONB NOT NULL,
-          cancellation_reason TEXT
+          cancellation_reason TEXT,
+          payment_status TEXT DEFAULT 'PENDING',
+          payment_method TEXT,
+          payment_label TEXT,
+          payment_txn_id TEXT,
+          payment_gateway TEXT,
+          checkout_url TEXT
         );
+        ALTER TABLE twiggy_orders ADD COLUMN IF NOT EXISTS payment_status TEXT DEFAULT 'PENDING';
+        ALTER TABLE twiggy_orders ADD COLUMN IF NOT EXISTS payment_method TEXT;
+        ALTER TABLE twiggy_orders ADD COLUMN IF NOT EXISTS payment_label TEXT;
+        ALTER TABLE twiggy_orders ADD COLUMN IF NOT EXISTS payment_txn_id TEXT;
+        ALTER TABLE twiggy_orders ADD COLUMN IF NOT EXISTS payment_gateway TEXT;
+        ALTER TABLE twiggy_orders ADD COLUMN IF NOT EXISTS checkout_url TEXT;
         CREATE TABLE IF NOT EXISTS twiggy_groups (
           code TEXT PRIMARY KEY,
           host_user_id TEXT NOT NULL REFERENCES twiggy_users(id) ON DELETE CASCADE,
@@ -445,6 +457,14 @@ function mapPgOrder(row: Record<string, unknown>): Order {
     updatedAt: new Date(String(row.updated_at)).toISOString(),
     timeline: (row.timeline as Order["timeline"]) ?? [],
     cancellationReason: row.cancellation_reason ? String(row.cancellation_reason) : undefined,
+    paymentStatus: (row.payment_status ? String(row.payment_status) : "PENDING") as Order["paymentStatus"],
+    paymentMethod: row.payment_method ? (String(row.payment_method) as Order["paymentMethod"]) : undefined,
+    paymentLabel: row.payment_label ? String(row.payment_label) : undefined,
+    paymentTxnId: row.payment_txn_id ? String(row.payment_txn_id) : undefined,
+    paymentGateway: row.payment_gateway
+      ? (String(row.payment_gateway) as Order["paymentGateway"])
+      : undefined,
+    checkoutUrl: row.checkout_url ? String(row.checkout_url) : undefined,
   };
 }
 
@@ -765,8 +785,8 @@ export const db = {
     if (pool) {
       await ensurePgReady(pool);
       await pool.query(
-        `INSERT INTO twiggy_orders (id, user_id, restaurant_id, restaurant_name, restaurant_city, items, subtotal, delivery_fee, taxes, total, status, delivery_address, eta_minutes, placed_at, updated_at, timeline, cancellation_reason)
-         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17)`,
+        `INSERT INTO twiggy_orders (id, user_id, restaurant_id, restaurant_name, restaurant_city, items, subtotal, delivery_fee, taxes, total, status, delivery_address, eta_minutes, placed_at, updated_at, timeline, cancellation_reason, payment_status, payment_method, payment_label, payment_txn_id, payment_gateway, checkout_url)
+         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18,$19,$20,$21,$22,$23)`,
         [
           order.id,
           order.userId,
@@ -785,6 +805,12 @@ export const db = {
           order.updatedAt,
           JSON.stringify(order.timeline),
           order.cancellationReason ?? null,
+          order.paymentStatus ?? "PENDING",
+          order.paymentMethod ?? null,
+          order.paymentLabel ?? null,
+          order.paymentTxnId ?? null,
+          order.paymentGateway ?? null,
+          order.checkoutUrl ?? null,
         ]
       );
       return order;
@@ -805,7 +831,8 @@ export const db = {
       await ensurePgReady(pool);
       await pool.query(
         `UPDATE twiggy_orders
-         SET status=$2, updated_at=$3, timeline=$4::jsonb, cancellation_reason=$5
+         SET status=$2, updated_at=$3, timeline=$4::jsonb, cancellation_reason=$5,
+             payment_status=$7, payment_method=$8, payment_label=$9, payment_txn_id=$10, payment_gateway=$11
          WHERE id=$1 AND user_id=$6`,
         [
           order.id,
@@ -814,6 +841,11 @@ export const db = {
           JSON.stringify(order.timeline),
           order.cancellationReason ?? null,
           order.userId,
+          order.paymentStatus ?? "PENDING",
+          order.paymentMethod ?? null,
+          order.paymentLabel ?? null,
+          order.paymentTxnId ?? null,
+          order.paymentGateway ?? null,
         ]
       );
       return order;
