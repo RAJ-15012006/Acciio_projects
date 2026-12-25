@@ -612,7 +612,13 @@ export async function placeOrder(user: User, params: PlaceOrderParams) {
     );
   }
 
-  await db.markConfirmationUsed(conf.confirmationId);
+  const claimed = await db.markConfirmationUsed(conf.confirmationId);
+  if (!claimed) {
+    throw new CommerceError(
+      "CONFIRMATION_ALREADY_USED",
+      "This confirmation_id has already been used by a concurrent request. Call preview_order to generate a fresh confirmation."
+    );
+  }
 
   const nowIso = new Date().toISOString();
   const orderId = `ORD-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;

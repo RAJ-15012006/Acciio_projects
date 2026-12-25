@@ -93,3 +93,22 @@ When `DATABASE_URL` is configured (Neon / Supabase / Vercel Postgres), `src/lib/
 - **Client-Side Envelope Encryption (`/checkout/[orderId]`):** Browser `window.crypto.subtle` seals card/UPI details with an ephemeral 256-bit `AES-256-GCM` key bound via AAD (`orderId:userId`) before transmission; `/api/payments/verify` unwraps, validates (Luhn / VPA), masks to `Visa •••• 4242` or `UPI (handle)`, and verifies an `HMAC-SHA256` signature.
 - **Replay-Safe Razorpay Webhook (`POST /api/payments/webhook`):** Verifies `x-razorpay-signature` over the raw body and persists `x-razorpay-event-id` in `twiggy_webhook_events` so duplicate webhook deliveries (`payment.captured`, `payment.failed`, `refund.processed`) are strict no-ops.
 - **Idempotent Refunds on `cancel_order`:** Cancelling a `PAID` order issues a refund keyed by `refund:<orderId>` (`X-Razorpay-Idempotency` for live Razorpay or deterministic `rfnd_e2e_...` in sandbox). Calling `cancel_order` twice returns the existing cancelled order and `refundId` without double-refunding.
+
+## Walkthrough Notes & Real Failure Post-Mortems
+
+1. **Why `confirmation_id` lives in backend code (atomic single-use):**
+   - `preview_order` persists an HMAC-random `conf_<hex>` tied to `(userId, restaurantId, cartHash, total, expiresAt, used=false)`.
+   - `place_order` validates `cartHash` (blocks post-preview cart tampering), enforces `>₹2,000` double confirmation, and claims the token atomically via `UPDATE twiggy_confirmations SET used = TRUE WHERE confirmation_id = $1 AND used = FALSE RETURNING confirmation_id` (and mutex-guarded check-and-set in local JSON mode). Concurrent retries or double-clicks can never create duplicate orders.
+
+2. **How Genie decides to ask vs. act:**
+   - **Ask 1 clarifying question** when there is no usable dish, cuisine, city, or filter (e.g., `"something nice"`).
+   - **Browse without mutating the cart** on city/menu/discovery questions (`"restaurants in Mumbai"`, `"show menu of R001"`, `"where can I get ice cream"`).
+   - **Act up to `preview_order`** on actionable ordering requests, then always wait for explicit user confirmation (`"yes"` / `"haan"` / `"ஆம்"` / `"ಹೌದು"`) before `place_order`.
+
+3. **Real failure discovered & fixed (Silent Substitution on Absent Catalog Categories):**
+   - **What happened:** While testing live with Meera (`Hyderabad | jain | No dairy`), asking *"can I get some ice creams diet ice creams where I can get"* caused `openai/gpt-oss-20b` to add `1x Quinoa Salad` from `Biryani Hub 70` and present an order preview because `twiggy_genie_v1/` contains `0` ice cream dishes and `0` `Desserts` restaurants in Hyderabad.
+   - **What changed:** Added both a prompt rule *and* a code-level guardrail in `src/lib/agent.ts` (`isDiscoveryQuestion` + `findMissingCatalogCategory`) that intercepts `add_to_cart` / `preview_order` with `DISCOVERY_QUERY_NO_CART` / `CATEGORY_NOT_IN_CATALOG`, keeping the cart empty and returning an honest answer with optional safe alternatives in text only. Also added a regression test in `tests/agents-comprehensive.test.ts`.
+
+4. **Groq Free-Tier Rate-Limit Resilience & Weather Context:**
+   - `src/lib/agent.ts` rotates across free Groq models (`openai/gpt-oss-20b` → `qwen/qwen3.8-27b` → `openai/gpt-oss-120b`) on `429`/`404` before seamlessly falling back to the deterministic `local-mcp-planner`.
+   - `src/lib/weather.ts` enriches system prompts with cached (10-min TTL, 1.5s timeout) city weather hints from Open-Meteo (no API key required) alongside IST time-of-day meal suggestions.

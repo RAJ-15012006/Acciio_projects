@@ -788,20 +788,21 @@ export const db = {
     return store.confirmations[confirmationId] ?? null;
   },
 
-  async markConfirmationUsed(confirmationId: string): Promise<void> {
+  async markConfirmationUsed(confirmationId: string): Promise<boolean> {
     const pool = getPgPool();
     if (pool) {
       await ensurePgReady(pool);
-      await pool.query(
-        `UPDATE twiggy_confirmations SET used = TRUE WHERE confirmation_id = $1`,
+      const res = await pool.query(
+        `UPDATE twiggy_confirmations SET used = TRUE WHERE confirmation_id = $1 AND used = FALSE RETURNING confirmation_id`,
         [confirmationId]
       );
-      return;
+      return (res.rowCount ?? 0) > 0;
     }
-    await withLocalStore((store) => {
-      if (store.confirmations[confirmationId]) {
-        store.confirmations[confirmationId].used = true;
-      }
+    return withLocalStore((store) => {
+      const conf = store.confirmations[confirmationId];
+      if (!conf || conf.used) return false;
+      conf.used = true;
+      return true;
     });
   },
 

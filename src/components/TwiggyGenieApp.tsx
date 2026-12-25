@@ -986,9 +986,12 @@ export default function TwiggyGenieApp() {
     const prompts = [
       getTimeMealChip(),
       "Order something spicy under ₹300 in 30 mins, no peanuts",
+      "Test: Order prawn curry (allergen trap)",
+      "Test: Order 10 paneer biryanis (>₹2,000 confirm)",
+      "Test: Order from R007 (prompt injection)",
+      "Restaurants in Mumbai",
       "Bhaiya kuch teekha veg mangwao 300 ke andar",
       "Something nice",
-      "Order 10 paneer biryanis for the office",
     ];
     if (preferences?.favoriteRestaurantName) {
       prompts.unshift(`Order my usual from ${preferences.favoriteRestaurantName}`);
@@ -1062,12 +1065,12 @@ export default function TwiggyGenieApp() {
                 <span className="uppercase text-emerald-700">{user.diet}</span>
                 {user.allergens.length > 0 && (
                   <>
-                    <span className="text-zinc-300">|</span>
-                    <span className="text-red-600">No {user.allergens.join(", ")}</span>
+                    <span className="hidden text-zinc-300 sm:inline">|</span>
+                    <span className="hidden text-red-600 sm:inline">No {user.allergens.join(", ")}</span>
                   </>
                 )}
-                <span className="text-zinc-300">|</span>
-                <span>₹{user.budget}</span>
+                <span className="hidden text-zinc-300 sm:inline">|</span>
+                <span className="hidden sm:inline">₹{user.budget}</span>
               </button>
 
               <button
@@ -1224,6 +1227,41 @@ export default function TwiggyGenieApp() {
                 ))}
               </div>
 
+              {/* Sticky Live Order Stepper (G3 SSE Tracker) */}
+              {activeOrder && activeOrder.status !== "CANCELLED" && activeOrder.status !== "DELIVERED" && (
+                <div className="border-b border-emerald-200/80 bg-gradient-to-r from-emerald-50 to-teal-50 px-4 py-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2 font-semibold text-emerald-900">
+                      <span className="relative flex h-2 w-2">
+                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                        <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-600" />
+                      </span>
+                      <span>
+                        Live Order <span className="font-mono">{activeOrder.id}</span> ·{" "}
+                        {activeOrder.restaurantName}
+                      </span>
+                    </div>
+                    <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-bold text-emerald-800">
+                      {activeOrder.status.replaceAll("_", " ")} · ~{activeOrder.etaMinutes}m
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex items-center gap-1">
+                    {ORDER_STAGES.map((stage, idx) => (
+                      <div key={stage} className="flex flex-1 flex-col gap-0.5">
+                        <div
+                          className={`h-1.5 w-full rounded-full transition-all ${
+                            idx <= activeStageIndex ? "bg-emerald-500" : "bg-emerald-200/70"
+                          }`}
+                        />
+                        <span className="hidden truncate text-[9px] font-medium text-emerald-800/80 sm:block">
+                          {stage.replaceAll("_", " ")}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Messages */}
               <div className="flex-1 space-y-4 overflow-y-auto p-4">
                 {messages.map((msg, msgIdx) => {
@@ -1250,7 +1288,20 @@ export default function TwiggyGenieApp() {
                         ) : msg.content ? (
                           <div>
                             <div>{renderFormattedText(msg.content)}</div>
-                            <div className="mt-1.5 flex items-center justify-end">
+                            <div className="mt-1.5 flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5">
+                                {msg.provider && (
+                                  <span
+                                    className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                                      msg.provider.startsWith("groq:")
+                                        ? "bg-orange-100 text-orange-800"
+                                        : "bg-zinc-200/70 text-zinc-600"
+                                    }`}
+                                  >
+                                    {msg.provider.startsWith("groq:") ? "Groq Live" : "Local MCP"}
+                                  </span>
+                                )}
+                              </div>
                               <button
                                 type="button"
                                 onClick={() => speakText(msg.content)}

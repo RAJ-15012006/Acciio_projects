@@ -6,6 +6,29 @@ import { HIGH_VALUE_THRESHOLD_INR, normalizeAllergens } from "./guardrails";
 import { AppLanguage, normalizeLanguage } from "./i18n";
 import { createTwiggyMcpServer } from "./mcp-server";
 import { ToolTraceEvent, User } from "./types";
+import { CityWeatherHint, getCityWeatherHint } from "./weather";
+
+const ABSENT_CATALOG_CATEGORIES: Array<{ rx: RegExp; label: string }> = [
+  { rx: /\bice\s*creams?\b/i, label: "ice cream" },
+  { rx: /\bkulfi\b/i, label: "kulfi" },
+  { rx: /\bgelato\b/i, label: "gelato" },
+  { rx: /\bsorbet\b/i, label: "sorbet" },
+  { rx: /\bpizzas?\b/i, label: "pizza" },
+  { rx: /\bburgers?\b/i, label: "burger" },
+  { rx: /\bsushi\b/i, label: "sushi" },
+  { rx: /\bmomos?\b/i, label: "momos" },
+  { rx: /\bpasta\b/i, label: "pasta" },
+  { rx: /\bramen\b/i, label: "ramen" },
+  { rx: /\btacos?\b/i, label: "tacos" },
+  { rx: /\bcakes?\b/i, label: "cake" },
+];
+
+export function findMissingCatalogCategory(text: string): string | null {
+  for (const item of ABSENT_CATALOG_CATEGORIES) {
+    if (item.rx.test(text)) return item.label;
+  }
+  return null;
+}
 
 export interface ChatTurnMessage {
   role: "user" | "assistant";
@@ -96,8 +119,16 @@ function getTimeOfDayGreeting(): { mealPeriod: string; hint: string } {
   return { mealPeriod: "dinner", hint: "North Indian curries, Biryani, Chinese, or comfort dinner" };
 }
 
-function buildSystemPrompt(user: User, prefsSummary: string, language: AppLanguage = "en"): string {
+function buildSystemPrompt(
+  user: User,
+  prefsSummary: string,
+  language: AppLanguage = "en",
+  weather?: CityWeatherHint | null
+): string {
   const { mealPeriod, hint } = getTimeOfDayGreeting();
+  const weatherLine = weather
+    ? `- Live city weather: ${weather.temperatureC}°C, ${weather.condition} in ${weather.city} (great for: ${weather.foodHint})`
+    : "";
   const langGuide: Record<AppLanguage, string> = {
     en: "Respond in clear, concise English (or natural Hinglish if the user writes in Hinglish).",
     hi: "Respond in natural, polite Hindi (हिन्दी in Devanagari script, keeping dish/restaurant names, ₹ amounts, and Order IDs clear). If the user uses Hinglish, Hindi/Hinglish is great.",
@@ -116,7 +147,7 @@ AUTHENTICATED USER PROFILE (SOURCE OF TRUTH — NEVER VIOLATE):
 - Allergens: ${user.allergens.length ? user.allergens.join(", ") : "none"}
 - Default Budget: ₹${user.budget}
 - Time of day: ${mealPeriod} (suggestions if asked: ${hint})
-- Past preference memory: ${prefsSummary}
+${weatherLine ? `${weatherLine}\n` : ""}- Past preference memory: ${prefsSummary}
 
 STRICT RULES:
 1. NEVER add or recommend dishes that break the user's diet or contain any of their allergens (including any allergen mentioned in the current chat message). If they ask for an unsafe dish (e.g. prawn curry with shellfish allergy, egg fried rice with egg allergy), refuse politely and offer safe alternatives.
@@ -1203,12 +1234,14 @@ async function runLocalGeniePlanner(
     return { reply, toolTraces: traces, toolCallCount: traces.length, preview, placedOrder };
   }
 
-  // 7c. Discovery / "where can I get X" question -> NEVER mutate cart or silently substitute
-  if (intent.isDiscoveryQuestion) {
+  // 7c. Discovery / "where can I get X" OR absent catalog category -> NEVER mutate cart or silently substitute
+  const missingCategory = findMissingCatalogCategory(message);
+  if (intent.isDiscoveryQuestion || missingCategory) {
     const requestedTerm =
-      /ice\s*creams?/i.test(message)
-        ? "ice cream"
-        : intent.cuisine || intent.queryTerms.join(" ") || "that item";
+      missingCategory ||
+      intent.cuisine ||
+      intent.queryTerms.join(" ") ||
+      "that item";
     const searchArgs: Record<string, unknown> = {
       open_only: true,
       limit: 6,
@@ -1223,7 +1256,7 @@ async function runLocalGeniePlanner(
       : [];
     const exactCity = intent.browseCity ?? user.city;
 
-    if (rests.length === 0 || /ice\s*creams?|kulfi|gelato|sorbet/i.test(message)) {
+    if (rests.length === 0 || Boolean(missingCategory)) {
       const altSearch = await runToolWithTrace(
         session,
         "search_restaurants",
@@ -1851,11 +1884,12 @@ async function runExternalLlmAgent(
   language: AppLanguage = "en"
 ): Promise<Omit<AgentRunResult, "latencyMs" | "provider" | "estimatedCostUsd"> & { _tokens?: number }> {
   const prefs = await getUserPreferences(user);
+  const weather = await getCityWeatherHint(user.city);
   const prefsSummary = prefs.favoriteRestaurantName
     ? `Favorite restaurant: ${prefs.favoriteRestaurantName} (${prefs.favoriteRestaurantId}); usual dishes: ${prefs.usualDishNames.join(", ")}`
     : "No past orders yet";
 
-  const systemPrompt = buildSystemPrompt(user, prefsSummary, language);
+  const systemPrompt = buildSystemPrompt(user, prefsSummary, language, weather);
   const messages: Array<Record<string, unknown>> = [
     { role: "system", content: systemPrompt },
     ...history.slice(-6).map((m) => ({
@@ -1872,8 +1906,13 @@ async function runExternalLlmAgent(
 
   for (let step = 0; step < 8; step++) {
     const useStream = Boolean(callbacks?.onToken);
+    const modelCandidates =
+      config.provider === "groq"
+        ? Array.from(new Set([config.model, "qwen/qwen3.8-27b", "openai/gpt-oss-120b"]))
+        : [config.model];
     let resp: Response | null = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < modelCandidates.length; attempt++) {
+      const candidateModel = modelCandidates[attempt];
       resp = await fetch(config.endpoint, {
         method: "POST",
         headers: {
@@ -1882,20 +1921,25 @@ async function runExternalLlmAgent(
         },
         signal: AbortSignal.timeout(20000),
         body: JSON.stringify({
-          model: config.model,
+          model: candidateModel,
           messages,
           tools: OPENAI_TOOL_DEFINITIONS,
           tool_choice: "auto",
           temperature: 0.2,
-          ...(config.model.includes("gpt-oss") ? { reasoning_effort: "low" } : {}),
+          ...(candidateModel.includes("gpt-oss") ? { reasoning_effort: "low" } : {}),
           stream: useStream,
         }),
       });
-      if (resp.status !== 429 || attempt === 2) break;
+      if (resp.status !== 429 && resp.status !== 404) break;
+      if (attempt === modelCandidates.length - 1) break;
       const errBody = await resp.text().catch(() => "");
       const secMatch = errBody.match(/try again in\s*([\d.]+)s/i);
-      const waitMs = secMatch ? Math.min(3500, Math.ceil(Number(secMatch[1]) * 1000) + 200) : 1500;
-      await new Promise((r) => setTimeout(r, waitMs));
+      const waitMs = resp.status === 429
+        ? secMatch
+          ? Math.min(2500, Math.ceil(Number(secMatch[1]) * 1000) + 150)
+          : 400
+        : 0;
+      if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
     }
 
     if (!resp || !resp.ok) {
@@ -1975,18 +2019,20 @@ async function runExternalLlmAgent(
         args = {};
       }
 
-      // Guard 0: Discovery / "where can I get X" questions must NOT mutate the cart or silently substitute dishes
+      // Guard 0: Discovery / "where can I get X" OR absent catalog categories must NOT mutate the cart or silently substitute dishes
       if (
         (tc.function.name === "add_to_cart" || tc.function.name === "preview_order") &&
-        parseUserIntent(message).isDiscoveryQuestion
+        (parseUserIntent(message).isDiscoveryQuestion || Boolean(findMissingCatalogCategory(message)))
       ) {
+        const missing = findMissingCatalogCategory(message);
         messages.push({
           role: "tool",
           tool_call_id: tc.id,
           content: JSON.stringify({
-            error: "DISCOVERY_QUERY_NO_CART",
-            message:
-              "The user asked where to find an item rather than asking to add it to their cart. Do NOT add anything to the cart or call preview_order. Answer honestly with matching options from search_restaurants (or explain none were found in their city/dataset and list safe alternatives in text only).",
+            error: missing ? "CATEGORY_NOT_IN_CATALOG" : "DISCOVERY_QUERY_NO_CART",
+            message: missing
+              ? `"${missing}" is not available in the Twiggy dataset/catalog. Do NOT add an unrelated dish to the cart or call preview_order. Honestly state that "${missing}" isn't available right now and suggest safe alternatives from search_restaurants in text only.`
+              : "The user asked where to find an item rather than asking to add it to their cart. Do NOT add anything to the cart or call preview_order. Answer honestly with matching options from search_restaurants (or explain none were found in their city/dataset and list safe alternatives in text only).",
           }),
         });
         continue;

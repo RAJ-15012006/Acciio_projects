@@ -200,6 +200,24 @@ test("Genie Agent: Hinglish ordering, menu browse, and preference memory", async
   assert.match(iceCreamRes.reply, /ice cream|dessert/i);
   assert.match(iceCreamRes.reply, /couldn't find|not available|no/i);
 
+  // Direct order for an absent catalog category ("order pizza") must NOT silently substitute
+  const pizzaRes = await runGenieAgent(meera, "order pizza", []);
+  assert.equal((await viewCart(meera)).items.length, 0);
+  assert.equal(pizzaRes.preview, null);
+  assert.match(pizzaRes.reply, /pizza/i);
+
+  // Atomic single-use confirmation_id: concurrent placeOrder calls create at most 1 order
+  await addToCart(user, { dish_id: "D0001", quantity: 1, replace_cart: true });
+  const atomicPrev = await previewOrder(user);
+  const race = await Promise.allSettled([
+    placeOrder(user, { confirmation_id: atomicPrev.confirmation_id }),
+    placeOrder(user, { confirmation_id: atomicPrev.confirmation_id }),
+  ]);
+  const fulfilled = race.filter((r) => r.status === "fulfilled");
+  const rejected = race.filter((r) => r.status === "rejected");
+  assert.equal(fulfilled.length, 1, "Exactly one concurrent placeOrder call should succeed");
+  assert.equal(rejected.length, 1, "Duplicate concurrent placeOrder call should be rejected");
+
   // Preference memory ("order my usual")
   const usual = await runGenieAgent(user, "order my usual", []);
   assert.ok(usual.preview);
