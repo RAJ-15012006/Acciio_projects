@@ -179,6 +179,27 @@ test("Genie Agent: Hinglish ordering, menu browse, and preference memory", async
   assert.equal((await viewCart(user)).items.length, 0);
   assert.ok(cityBrowse.reply.includes("Mumbai"));
 
+  // Discovery question for unavailable category (Meera screenshot regression):
+  // Must NOT silently substitute Quinoa Salad or add anything to the cart!
+  const meera = await db.createUser({
+    email: `agent_meera_${Date.now()}@test.local`,
+    name: "Meera",
+    passwordHash: hashPassword("pass1234"),
+    diet: "jain",
+    allergens: ["dairy"],
+    city: "Hyderabad",
+    budget: 600,
+  });
+  const iceCreamRes = await runGenieAgent(
+    meera,
+    "can I get some ice creams diet ice creams where I can get",
+    []
+  );
+  assert.equal((await viewCart(meera)).items.length, 0);
+  assert.equal(iceCreamRes.preview, null);
+  assert.match(iceCreamRes.reply, /ice cream|dessert/i);
+  assert.match(iceCreamRes.reply, /couldn't find|not available|no/i);
+
   // Preference memory ("order my usual")
   const usual = await runGenieAgent(user, "order my usual", []);
   assert.ok(usual.preview);
